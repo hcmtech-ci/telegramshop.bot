@@ -3,9 +3,49 @@ Telegram bot က ပြန်ရောင်းတဲ့သူတွေပေါ
 
 The Telegram customer bot supports VPN orders, balances, top-up review, redeem codes, and 3x-UI provisioning. Telegram admins can manage customers, orders, and panels. The bot reads enabled plans and KBZPay accounts from the shop database. Configure them in the Admin Web App.
 
-## VPS installation
+## Ubuntu/Debian VPS မှာ ထည့်သွင်းပြီး run နည်း
 
-On a fresh Ubuntu or Debian VPS, run `sudo bash install.sh` from a trusted checkout. Choose **Fresh installation** for empty data with new keys, or **Prepare for restore** to provision an empty destination with the original keys and backups paused. Follow the [installation guide](deploy/install.md) to finish HTTPS and start the services.
+### ၁။ DNS နဲ့ firewall ပြင်ဆင်ပါ
+
+Ubuntu သို့မဟုတ် Debian VPS အသစ်နဲ့ ကိုယ်ပိုင် domain တစ်ခု လိုပါတယ်။ ဥပမာ domain က `example.com` ဆိုရင် `admin.example.com` နဲ့ `mini.example.com` အတွက် **A record** နှစ်ခုကို VPS ရဲ့ public IPv4 ဆီ ညွှန်ပါ။ VPS မှာ public IPv6 အသုံးပြုနိုင်မှ **AAAA record** ထည့်ပါ။ DNS proxy သုံးထားရင် certificate ထုတ်ချိန်မှာ **DNS only** ထားပါ။
+
+VPS provider firewall နဲ့ VPS firewall နှစ်ခုစလုံးမှာ အဝင် TCP **80** (Let’s Encrypt အတည်ပြုခြင်းနဲ့ HTTPS redirect) နဲ့ **443** (HTTPS) ကို ဖွင့်ပါ။ App ရဲ့ TCP **8080** ကို အပြင်ကနေ ဝင်လို့ရအောင် ဖွင့်ပေးဖို့ မလိုပါ။
+
+### ၂။ Repo တစ်ခုလုံး clone လုပ်ပြီး installer run ပါ
+
+VPS terminal မှာ အောက်က command တွေကို အစဉ်လိုက် run ပါ။ `git` မရှိသေးရင် `sudo apt update` ပြီး `sudo apt install -y git` နဲ့ အရင်ထည့်ပါ။
+
+```bash
+git clone https://github.com/hcmtech-ci/telegramshop.bot.git
+cd telegramshop.bot
+sudo bash install.sh
+```
+
+Clone လုပ်ပြီးသားဆိုရင် repo folder ထဲဝင်ပြီး `sudo bash install.sh` ကို run ပါ။ GitHub ရဲ့ `blob` လင့်ခ်က ဖိုင်ကြည့်ရန် ဖြစ်ပါတယ်။ Installer က `app/`၊ `scripts/` နဲ့ `deploy/` ထဲက ဖိုင်တွေ သုံးတာကြောင့် `install.sh` တစ်ဖိုင်တည်း download လုပ်တာ၊ `bash <(curl ...)` နဲ့ run တာကို မသုံးပါနဲ့။
+
+Installer မှာ base domain (ဥပမာ `example.com`) ထည့်ပြီး ပေါ်လာတဲ့ hostname နှစ်ခုနဲ့ port **80** ကို အတည်ပြုပါ။ Let’s Encrypt အတွက် ဆက်သွယ်ရန် email၊ bot token၊ bot ရဲ့ public username (`@` မပါဘဲ)၊ Owner username၊ password နဲ့ Owner ရဲ့ ကိန်းဂဏန်း Telegram ID ကို ဖြည့်ပါ။
+
+- **Fresh installation** ကို VPS အသစ်မှာ ဒေတာအလွတ်နဲ့ စတင်ဖို့ ရွေးပါ။ Installer ထုတ်ပေးတဲ့ `FERNET_KEY` နဲ့ `BACKUP_ENCRYPTION_KEY` ကို ကာကွယ်ထားတဲ့ `/opt/telegramshop.bot/.env` ထဲကနေ VPS အပြင်ဘက် လုံခြုံတဲ့နေရာမှာ သိမ်းထားပါ။
+- **Prepare for restore** ကို backup ပြန်တင်ဖို့ ရွေးပါ။ မူလ encryption key နှစ်ခုကို သုံးပါ။ Restore မပြီးမချင်း bot ကို မစပါနဲ့။ [Backup ပြန်တင်နည်း](deploy/install.md#restore-onto-a-replacement-vps)
+
+Installer က DNS နဲ့ port တွေကို စစ်ပြီး Nginx မှာ HTTPS certificate ထည့်ပေးပါတယ်။ Certificate မထုတ်နိုင်ရင် ပြထားတဲ့ DNS သို့မဟုတ် firewall ပြဿနာကို ဖြေရှင်းပြီး domain အတူတူနဲ့ ပြန် run ပါ။ [အသေးစိတ် deployment လမ်းညွှန်](deploy/install.md)
+
+### ၃။ Services စပြီး Telegram မှာ ဖွင့်ပါ
+
+**Fresh installation** အောင်မြင်ပြီးမှ အောက်က command ကို run ပါ။ Bot token အတူတူကို VPS အဟောင်းမှာ သုံးနေသေးရင် အဟောင်းက bot ကို အရင်ပိတ်ပါ။
+
+```bash
+sudo systemctl enable --now telegramshop-bot.service
+```
+
+Owner အကောင့်နဲ့ Telegram bot ကို ဖွင့်ပြီး **Start** တစ်ကြိမ် နှိပ်ပါ။ ပြီးရင် Admin Web App ကို စပါ။
+
+```bash
+sudo systemctl enable --now telegramshop-admin.service
+sudo systemctl status telegramshop-bot.service telegramshop-admin.service --no-pager
+```
+
+Browser မှာ `https://admin.<base-domain>/login` ကို ဖွင့်ပြီး install ချိန်က Owner username နဲ့ password သုံးပါ။ Admin Web App ထဲမှာ လိုအပ်တဲ့ Plan၊ KBZPay အကောင့်နဲ့ Panel တွေကို ထည့်နိုင်ပါတယ်။ Customer က bot ရဲ့ `/start` menu ထဲက **Open Shop** ကိုနှိပ်ပြီး Mini App ဖွင့်နိုင်ပါတယ်။ Telegram ရဲ့ Menu Button သို့မဟုတ် Main Mini App ပါ ထည့်ချင်ရင် `https://mini.<base-domain>/mini` ကို BotFather မှာ ကိုယ်တိုင် register လုပ်ပါ။ [Mini App လမ်းညွှန်](deploy/mini-app.md)
 
 ## Manual setup
 
