@@ -1,0 +1,25 @@
+[Unit]
+Description=Telegram Shop Admin Web App and backup scheduler
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=shopbot
+Group=shopbot
+WorkingDirectory=/opt/telegramshop.bot
+ExecStart=/opt/telegramshop.bot/.venv/bin/python -B -m app.admin_web
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=300
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/telegramshop/database /var/lib/telegramshop/backups
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,28 @@
+[Unit]
+Description=Read-only Telegram shop host metrics
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/telegramshop-monitor/agent.conf
+LoadCredential=token.sha256:/etc/telegramshop-monitor/token.sha256
+LoadCredential=tls.crt:/etc/telegramshop-monitor/tls.crt
+LoadCredential=tls.key:/etc/telegramshop-monitor/tls.key
+ExecStart=/usr/bin/python3 -I /opt/telegramshop-monitor/host_monitor_agent.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

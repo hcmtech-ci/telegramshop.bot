@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="my">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>Telegram ဆိုင်</title>
+  <link rel="stylesheet" href="/mini/shop.css">
+  <script defer src="https://telegram.org/js/telegram-web-app.js?65"></script>
+  <script defer src="/mini/shop.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div>
+        <p class="brand">Telegram ဆိုင်</p>
+        <h1>သင့်ဝန်ဆောင်မှုများ</h1>
+        <p id="customer" class="customer"></p>
+      </div>
+      <div class="wallet">
+        <span>ပိုက်ဆံအိတ် လက်ကျန်</span>
+        <strong id="balance">—</strong>
+      </div>
+    </header>
+    <p id="status" class="notice" role="status" aria-live="polite">အကောင့် စစ်ဆေးနေပါသည်…</p>
+    <nav class="sections" aria-label="ဆိုင်ကဏ္ဍများ" id="sections" hidden>
+      <button type="button" data-view="plans" aria-current="page">ပလန်များ</button>
+      <button type="button" data-view="payments">ငွေဖြည့်ရန်</button>
+      <button type="button" data-view="keys">ကျွန်ုပ်၏ Key များ</button>
+      <button type="button" data-view="orders">အော်ဒါများ</button>
+      <button type="button" data-view="renewals">သက်တမ်းတိုးမှု</button>
+      <button type="button" data-view="support">အကူအညီ</button>
+    </nav>
+    <section class="content" id="content" aria-labelledby="section-title" hidden>
+      <div class="section-head">
+        <h2 id="section-title" tabindex="-1"></h2>
+        <button type="button" class="quiet" id="refresh">ပြန်ဖတ်မည်</button>
+      </div>
+      <div id="intro"></div>
+      <div id="items" class="items"></div>
+      <button type="button" class="quiet more" id="more" hidden>နောက်ထပ်ကြည့်မည်</button>
+    </section>
+  </main>
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-copy"></p>
+      <div class="actions">
+        <button value="cancel" class="quiet" autofocus>မလုပ်တော့ပါ</button>
+        <button value="confirm" class="primary">အတည်ပြုမည်</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

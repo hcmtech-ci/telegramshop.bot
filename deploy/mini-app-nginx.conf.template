@@ -1,0 +1,28 @@
+# Rendered by install.sh for the separate customer Mini App hostname.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name __SHOP_DOMAIN__;
+
+    ssl_certificate /etc/letsencrypt/live/__CERT_NAME__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__CERT_NAME__/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    if ($host != __SHOP_DOMAIN__) { return 421; }
+
+    access_log off;
+    client_max_body_size 64k;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+
+    location ~ ^/mini(?:/|$) {
+        proxy_pass http://127.0.0.1:8080;
+    }
+
+    location / {
+        return 404;
+    }
+}

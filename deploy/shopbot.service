@@ -1,0 +1,16 @@
+[Unit]
+Description=Telegram Shop Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shopbot
+WorkingDirectory=/opt/telegramshop.bot
+EnvironmentFile=/opt/telegramshop.bot/.env
+ExecStart=/opt/telegramshop.bot/.venv/bin/python /opt/telegramshop.bot/run.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

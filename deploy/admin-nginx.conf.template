@@ -1,0 +1,35 @@
+# Include in Nginx's http context, typically through sites-enabled.
+limit_req_zone $binary_remote_addr zone=telegramshop_login:10m rate=10r/m;
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name __DOMAIN__;
+
+    ssl_certificate /etc/letsencrypt/live/__CERT_NAME__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__CERT_NAME__/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    if ($host != __DOMAIN__) { return 421; }
+
+    access_log off;
+    client_max_body_size 50m;
+
+    proxy_http_version 1.1;
+    proxy_request_buffering off;
+    proxy_read_timeout 180s;
+    proxy_set_header Host $host;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+
+    location = /login {
+        limit_req zone=telegramshop_login burst=5 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8080;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+    }
+}

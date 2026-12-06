@@ -1,0 +1,9 @@
+# Telegram customer Mini App
+
+The [installation wizard](install.md) sets up `https://mini.<base-domain>/mini`, separate from `https://admin.<base-domain>`. After starting the app services, send `/start` to the bot and tap **Open Shop**. If you want a bot menu button or Main Mini App, register the exact URL `https://mini.<base-domain>/mini` in BotFather. The installer configures the server and the in-chat button. Telegram configuration is an Owner step.
+
+For an existing manually managed deployment, set `MINI_APP_ORIGIN=https://mini.<base-domain>` without a path or trailing slash and set `MINI_APP_BOT_USERNAME` to the bot's public username without `@`. Keep `ADMIN_WEB_ORIGIN` on the separate admin hostname. Install the Mini App assets under `app/mini_app/`, run the existing migration to seed bot labels, and restart both services. Use the Mini App Nginx template with your certificate lineage, or configure your trusted proxy to expose only `/mini` and its subpaths, preserve `Host` and `Origin`, and set `X-Forwarded-Proto: https`. Keep port 8080 on loopback and keep launch headers out of proxy logs.
+
+The Mini App validates Telegram-signed launch data on every customer API request. Users can reopen **Open Shop** after the ten-minute freshness window expires. Synchronize the VPS clock. Administrator links appear in the bot for active linked Owner/Admin accounts and still require an Admin Web App sign-in. [Telegram Mini Apps documentation](https://core.telegram.org/bots/webapps)
+
+Purchases use the existing wallet and admin approval flow. To top up, customers choose an enabled KBZPay account, tap **Bot chat တွင် ငွေဖြည့်မည်**, and confirm the account and amount in Telegram before transferring. Receipt photos go to that chat. Support messages and attachments also go through the bot. The Mini App shows the signed-in customer's support text and captions.
