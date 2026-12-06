@@ -23,8 +23,14 @@ def vps_addresses():
     addresses = {4: set(), 6: set()}
     for interface in json.loads(command("ip", "-j", "address", "show", "scope", "global")):
         for item in interface.get("addr_info", []):
-            version = 6 if item["family"] == "inet6" else 4
-            address = public_address(item["local"], version)
+            if not isinstance(item, dict):
+                continue
+            family = item.get("family")
+            value = item.get("local")
+            if family not in ("inet", "inet6") or not isinstance(value, str):
+                continue
+            version = 6 if family == "inet6" else 4
+            address = public_address(value, version)
             if address:
                 addresses[version].add(address)
     # Include the public egress address on VPSs with provider NAT.
@@ -36,6 +42,8 @@ def vps_addresses():
         address = public_address(value.strip(), version)
         if address:
             addresses[version].add(address)
+    if not any(addresses.values()):
+        raise ValueError("No usable public IPv4 or IPv6 addresses were detected for this VPS.")
     return addresses
 
 
