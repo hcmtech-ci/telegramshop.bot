@@ -27,13 +27,114 @@ present() {
 
 ask() {
     printf '%s' "$1" >&3
-    IFS= read -r "$2" <&3 || fail 'Installation cancelled.'
+    IFS= read -r "$2" <&3 || cancel 0
 }
 
 ask_hidden() {
     printf '%s' "$1" >&3
-    IFS= read -r -s "$2" <&3 || fail 'Installation cancelled.'
+    IFS= read -r -s "$2" <&3 || cancel 0
     printf '\n' >&3
+}
+
+cancel() {
+    printf '\nInstallation cancelled.\n' >&3
+    exit "$1"
+}
+
+invalid_attempt() {
+    local remaining=$1
+    printf '%s\n' "$2" >&3
+    if (( remaining == 0 )); then
+        printf 'Three invalid attempts. Restarting setup at Base domain.\n' >&3
+        return 1
+    fi
+    printf 'Attempts remaining: %s\n' "$remaining" >&3
+}
+
+ask_validated() {
+    local reader=$1 prompt=$2 field=$3 validator=$4 error=$5 remaining
+    shift 5
+    for remaining in 2 1 0; do
+        "$reader" "$prompt" "$field"
+        if "$validator" "${!field}" "$@"; then return 0; fi
+        invalid_attempt "$remaining" "$error" || return 1
+    done
+}
+
+matches() { [[ $1 =~ $2 ]]; }
+
+valid_domain() {
+    local dns_label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    (( ${#1} <= 247 )) && [[ ${1,,} =~ ^($dns_label\.)+$dns_label$ && ${1##*.} =~ [A-Za-z] ]]
+}
+
+valid_http_port() { [[ ${1:-80} == 80 ]]; }
+
+valid_owner_id() {
+    local LC_ALL=C
+    [[ $1 =~ ^[1-9][0-9]{0,18}$ ]] &&
+        { (( ${#1} < 19 )) || [[ $1 < 9223372036854775807 || $1 == 9223372036854775807 ]]; }
+}
+
+ask_owner_password() {
+    local LC_ALL=C.UTF-8 confirmation remaining error
+    for remaining in 2 1 0; do
+        ask_hidden 'Owner password (15–128 characters): ' owner_password
+        ask_hidden 'Confirm Owner password: ' confirmation
+        if ! (( ${#owner_password} >= 15 && ${#owner_password} <= 128 )) ||
+            ! printf '%s' "$owner_password" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
+            error='Enter a valid UTF-8 password of 15–128 characters.'
+        elif [[ $owner_password != "$confirmation" ]]; then
+            error='The passwords do not match.'
+        else
+            return 0
+        fi
+        invalid_attempt "$remaining" "$error" || return 1
+    done
+}
+
+collect_inputs() {
+    ask_validated ask 'Base domain (for example, example.com): ' base_domain valid_domain \
+        'Enter a DNS base domain without a scheme, path, wildcard, IP address, or port.' || return 1
+    base_domain=${base_domain,,}
+    admin_domain=admin.$base_domain
+    mini_domain=mini.$base_domain
+    printf 'Admin Web App: https://%s\nTelegram Mini App: https://%s/mini\n' "$admin_domain" "$mini_domain" >&3
+    ask_validated ask 'Use these hostnames? [y/N]: ' confirm_hosts matches \
+        'Enter y or yes to confirm these hostnames.' '^[Yy]([Ee][Ss])?$' || return 1
+    ask_validated ask 'HTTP-01 validation and redirects require TCP port 80. Enter 80 or press Enter to confirm [80]: ' \
+        http_port valid_http_port 'Let’s Encrypt HTTP-01 requires public TCP port 80.' || return 1
+    ask_validated ask 'Let’s Encrypt contact email: ' contact_email matches \
+        'Enter a valid contact email for Let’s Encrypt.' '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' || return 1
+    if present "$complete_marker"; then return 0; fi
+
+    printf '1) Fresh installation\n2) Prepare a new VPS for backup restore\n' >&3
+    ask_validated ask 'Installation mode [1/2]: ' mode matches 'Choose installation mode 1 or 2.' '^[12]$' || return 1
+    if [[ $mode == 1 ]]; then scheduler_enabled=1; else scheduler_enabled=0; fi
+    ask_validated ask_hidden 'Telegram bot token: ' bot_token matches \
+        'Invalid Telegram bot token format.' '^[0-9]+:[A-Za-z0-9_-]{20,100}$' || return 1
+    ask_validated ask 'Telegram bot public username (without @): ' bot_username matches \
+        'Enter a valid Telegram bot username without @.' '^[A-Za-z0-9_]{5,32}$' || return 1
+    ask_validated ask 'Owner username: ' owner_username matches \
+        'The username must use 3–64 letters, digits, dots, underscores or hyphens.' '^[A-Za-z0-9_.-]{3,64}$' || return 1
+    ask_owner_password || return 1
+    ask_validated ask 'Owner Telegram numeric ID: ' owner_id valid_owner_id \
+        'Enter a positive numeric Telegram ID up to 9223372036854775807.' || return 1
+    if [[ $mode == 2 ]]; then
+        ask_validated ask_hidden 'Original FERNET_KEY: ' fernet_key matches \
+            'Enter the original Fernet-format FERNET_KEY.' '^[A-Za-z0-9_-]{43}=$' || return 1
+        ask_validated ask_hidden 'Original BACKUP_ENCRYPTION_KEY: ' backup_key matches \
+            'Enter the original Fernet-format BACKUP_ENCRYPTION_KEY.' '^[A-Za-z0-9_-]{43}=$' || return 1
+    fi
+}
+
+prompt_setup() {
+    # Retry only collection. Preflight and HTTPS run once after every input is valid.
+    while :; do
+        unset base_domain admin_domain mini_domain confirm_hosts http_port contact_email mode scheduler_enabled
+        unset bot_token bot_username owner_username owner_password owner_id fernet_key backup_key
+        collect_inputs && return 0
+    done
 }
 
 as_service() {
@@ -111,7 +212,7 @@ configure_https() {
         done
     fi
     DEBIAN_FRONTEND=noninteractive apt-get install -y nginx certbot
-    install -d -m 0755 -- "$acme_dir/.well-known/acme-challenge"
+    install -d -m 0755 -- "$acme_dir" "$acme_dir/.well-known" "$acme_dir/.well-known/acme-challenge"
     present "$http_site" || new_http=1
     write_config "$http_site" "$http_config"
     if ! validate_nginx; then
@@ -203,21 +304,9 @@ exec 3<>/dev/tty || fail 'A private interactive terminal is required.'
 exec 9>>/run/telegramshop-install.lock
 flock -n 9 || fail 'Another Telegram shop installation is running.'
 
-ask 'Base domain (for example, example.com): ' base_domain
-base_domain=${base_domain,,}
-dns_label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
-(( ${#base_domain} <= 247 )) && [[ $base_domain =~ ^($dns_label\.)+$dns_label$ ]] &&
-    [[ ${base_domain##*.} =~ [a-z] ]] || fail 'Enter a DNS base domain without a scheme, path, wildcard, IP address, or port.'
-admin_domain=admin.$base_domain
-mini_domain=mini.$base_domain
-printf 'Admin Web App: https://%s\nTelegram Mini App: https://%s/mini\n' "$admin_domain" "$mini_domain" >&3
-ask 'Use these hostnames? [y/N]: ' confirm_hosts
-[[ $confirm_hosts =~ ^[Yy]([Ee][Ss])?$ ]] || fail 'Hostnames were not confirmed. Installation cancelled.'
-ask 'HTTP-01 validation and redirects require TCP port 80. Enter 80 or press Enter to confirm [80]: ' http_port
-[[ ${http_port:-80} == 80 ]] || fail 'Let’s Encrypt HTTP-01 requires public TCP port 80.'
-ask 'Let’s Encrypt contact email: ' contact_email
-[[ $contact_email =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] ||
-    fail 'Enter a valid contact email for Let’s Encrypt.'
+trap 'cancel 130' INT
+prompt_setup
+
 cert_digest=$(printf '%s' "$base_domain" | sha256sum)
 cert_name=telegramshop-${cert_digest%% *}
 http_config=$(sed -e "s/__ADMIN_DOMAIN__/$admin_domain/g" -e "s/__MINI_DOMAIN__/$mini_domain/g" "$source_dir/deploy/acme-nginx.conf.template")
@@ -274,50 +363,7 @@ if (( rerun )); then
     exit 0
 fi
 
-# Prevent inherited exported variables from exposing subsequently read values.
-unset bot_token owner_password password_confirmation fernet_key backup_key
-printf '1) Fresh installation\n2) Prepare a new VPS for backup restore\n' >&3
-ask 'Installation mode [1/2]: ' mode
-case "$mode" in
-    1) scheduler_enabled=1 ;;
-    2) scheduler_enabled=0 ;;
-    *) fail 'Choose installation mode 1 or 2.' ;;
-esac
-
-ask_hidden 'Telegram bot token: ' bot_token
-[[ $bot_token =~ ^[0-9]+:[A-Za-z0-9_-]{20,100}$ ]] || fail 'Invalid Telegram bot token format.'
-ask 'Telegram bot public username (without @): ' bot_username
-[[ $bot_username =~ ^[A-Za-z0-9_]{5,32}$ ]] || fail 'Enter a valid Telegram bot username without @.'
-ask 'Owner username: ' owner_username
-[[ $owner_username =~ ^[A-Za-z0-9_.-]{3,64}$ ]] || fail 'The username must use 3–64 letters, digits, dots, underscores or hyphens.'
-ask_hidden 'Owner password (15–128 characters): ' owner_password
-ask_hidden 'Confirm Owner password: ' password_confirmation
-[[ $owner_password == "$password_confirmation" ]] || fail 'The passwords do not match.'
-unset password_confirmation
-ask 'Owner Telegram numeric ID: ' owner_id
-[[ $owner_id =~ ^[1-9][0-9]{0,18}$ ]] || fail 'Enter a positive numeric Telegram ID.'
-if (( ${#owner_id} == 19 )) && [[ $owner_id > 9223372036854775807 ]]; then
-    fail 'The Telegram ID is outside the supported range.'
-fi
-if [[ $mode == 2 ]]; then
-    ask_hidden 'Original FERNET_KEY: ' fernet_key
-    ask_hidden 'Original BACKUP_ENCRYPTION_KEY: ' backup_key
-    [[ $fernet_key =~ ^[A-Za-z0-9_-]{43}=$ && $backup_key =~ ^[A-Za-z0-9_-]{43}=$ ]] ||
-        fail 'Enter both original Fernet-format keys from your off-VPS records.'
-fi
-
 /usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' || fail 'Python 3.10 or newer is required.'
-
-# Validate character length before creating the service account or private paths,
-# including when the operator is using a multibyte password.
-printf '%s' "$owner_password" | /usr/bin/python3 -I -c '
-import sys
-try:
-    length = len(sys.stdin.buffer.read().decode("utf-8"))
-except UnicodeError:
-    raise SystemExit(1) from None
-raise SystemExit(not 15 <= length <= 128)
-' || fail 'Enter a valid UTF-8 password of 15–128 characters.'
 
 if [[ $mode == 1 ]]; then
     generate_key() {
