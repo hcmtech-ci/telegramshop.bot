@@ -46,7 +46,8 @@ async def security_headers(request, response):
             "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
             f"style-src 'sha256-{STYLE_HASH}'; img-src 'self'"
         ),
-        "Referrer-Policy": "no-referrer",
+        # Native same-origin form POSTs need a non-null Origin for authorize().
+        "Referrer-Policy": "same-origin",
         "X-Content-Type-Options": "nosniff",
     })
 
