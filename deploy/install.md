@@ -53,7 +53,17 @@ sudo systemctl enable --now telegramshop-admin.service
 
 To add a Telegram menu button or Main Mini App, register `https://mini.<base-domain>/mini` in BotFather. The installer cannot make that Telegram configuration change. The bot's **Open Shop** button already uses this URL. See the [Mini App guide](mini-app.md).
 
+## Reset an existing Owner password
+
+Run this command in a private terminal on an updated installation. Enter the new Owner password twice at the hidden prompts. The reset revokes existing Owner sessions. Usernames, Telegram IDs, and Admin accounts retain their existing settings.
+
+```sh
+sudo -u shopbot -- sh -c 'cd /opt/telegramshop.bot && exec .venv/bin/python -B -m app.services.admin_auth reset-owner-password'
+```
+
 ## Restore onto a replacement VPS
+
+The recovery Owner password accepts 6–128 characters. Existing Admin accounts still require at least 15 characters when their passwords are set.
 
 1. Stop the old bot instance before using the same token on the new VPS. If moving the Telegram backup slot catalog as well, stop the old Admin Web App before transferring that catalog and its encrypted files.
 2. After installing with mode 2 and configuring HTTPS, start only the Admin Web App with `sudo systemctl start telegramshop-admin.service`. Sign in with the recovery Owner credentials and stage the encrypted archive from **Restore app data**.

@@ -32,9 +32,9 @@ def derive_password(password, salt):
                           maxmem=160 * 1024 * 1024, dklen=32)
 
 
-def hash_password(password):
-    if not 15 <= len(password) <= 128:
-        raise ValueError("Use a password of 15–128 characters.")
+def hash_password(password, *, minimum=15):
+    if not minimum <= len(password) <= 128:
+        raise ValueError(f"Use a password of {minimum}–128 characters.")
     salt = secrets.token_bytes(16)
     return f"scrypt-v1:{salt.hex()}:{derive_password(password, salt).hex()}"
 
@@ -46,7 +46,7 @@ def initialize():
             return
         username = normalize_username(os.getenv("OWNER_USERNAME", ""))
         telegram_id = parse_telegram_id(os.getenv("OWNER_TELEGRAM_ID", ""))
-        password_hash = hash_password(os.getenv("OWNER_PASSWORD", ""))
+        password_hash = hash_password(os.getenv("OWNER_PASSWORD", ""), minimum=6)
         with db:
             # Concurrent first starts are resolved by the unique owner index.
             db.execute("""
@@ -149,3 +149,41 @@ def update_admin_telegram(account_id, value):
             return updated.rowcount == 1
     except sqlite3.IntegrityError:
         raise ValueError("That Telegram ID is already linked to an account.") from None
+
+
+def reset_owner_password(password):
+    password_hash = hash_password(password, minimum=6)
+    with closing(connect_admin()) as db, db:
+        result = db.execute("""
+            UPDATE admin_accounts SET password_hash = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE role = 'owner' AND active = 1
+        """, (password_hash,))
+        if result.rowcount != 1:
+            raise ValueError("An active Owner account is required.")
+        db.execute("""
+            DELETE FROM admin_sessions WHERE account_id IN (
+                SELECT id FROM admin_accounts WHERE role = 'owner'
+            )
+        """)
+
+
+def main():
+    from getpass import getpass
+    import sys
+
+    if sys.argv[1:] != ["reset-owner-password"] or not sys.stdin.isatty():
+        raise SystemExit("Run python -m app.services.admin_auth reset-owner-password in a private terminal.")
+    try:
+        password = getpass("New Owner password (6–128 characters): ")
+        if password != getpass("Confirm Owner password: "):
+            raise ValueError("The passwords do not match.")
+        reset_owner_password(password)
+    except (EOFError, KeyboardInterrupt):
+        raise SystemExit("Password reset cancelled.") from None
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    print("Owner password reset. Existing Owner sessions were revoked.")
+
+
+if __name__ == "__main__":
+    main()

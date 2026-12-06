@@ -79,11 +79,11 @@ valid_owner_id() {
 ask_owner_password() {
     local LC_ALL=C.UTF-8 confirmation remaining error
     for remaining in 2 1 0; do
-        ask_hidden 'Owner password (15–128 characters): ' owner_password
+        ask_hidden 'Owner password (6–128 characters): ' owner_password
         ask_hidden 'Confirm Owner password: ' confirmation
-        if ! (( ${#owner_password} >= 15 && ${#owner_password} <= 128 )) ||
+        if ! (( ${#owner_password} >= 6 && ${#owner_password} <= 128 )) ||
             ! printf '%s' "$owner_password" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
-            error='Enter a valid UTF-8 password of 15–128 characters.'
+            error='Enter a valid UTF-8 password of 6–128 characters.'
         elif [[ $owner_password != "$confirmation" ]]; then
             error='The passwords do not match.'
         else
