@@ -107,6 +107,11 @@ collect_inputs() {
     ask_validated ask 'Let’s Encrypt contact email: ' contact_email matches \
         'Enter a valid contact email for Let’s Encrypt.' '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' || return 1
     if present "$complete_marker"; then return 0; fi
+    if present "$app_dir/.env"; then
+        printf 'Found a saved installer configuration. Enter the Owner password to resume setup.\n' >&3
+        ask_owner_password
+        return
+    fi
 
     printf '1) Fresh installation\n2) Prepare a new VPS for backup restore\n' >&3
     ask_validated ask 'Installation mode [1/2]: ' mode matches 'Choose installation mode 1 or 2.' '^[12]$' || return 1
@@ -142,6 +147,94 @@ as_service() {
         cd -- "$app_dir"
         runuser -u "$service_user" -- env -i PATH=/usr/bin:/bin HOME=/nonexistent "$@" 3>&- 9>&-
     )
+}
+
+require_empty_database_directory() {
+    local path
+    [[ -d $state_dir/database && ! -L $state_dir/database ]] ||
+        fail 'The database directory is missing or unexpected. Back up existing data before proceeding.'
+    for path in "$state_dir/database/"* "$state_dir/database/".*; do
+        [[ $path == */. || $path == */.. ]] && continue
+        if present "$path"; then
+            fail 'Unexpected database directory contents. Stop and back them up before proceeding.'
+        fi
+    done
+}
+
+validate_resume() {
+    local path
+    for path in "$app_dir" "$state_dir" "$app_dir/app" "$app_dir/scripts" "$app_dir/.venv"; do
+        [[ -d $path && ! -L $path && $(stat -c %u -- "$path") == 0 ]] ||
+            fail "Unexpected installation directory at $path. Back up existing data before proceeding."
+    done
+    [[ -f $app_dir/.env && ! -L $app_dir/.env && $(stat -c %a -- "$app_dir/.env") == 600 ]] ||
+        fail 'The saved .env must be a regular file with mode 0600.'
+    case "$(stat -c %u -- "$app_dir/.env")" in
+        0|"$(id -u "$service_user")") ;;
+        *) fail 'The saved .env has an unexpected owner.' ;;
+    esac
+    require_empty_database_directory
+    mode=$(/usr/bin/python3 -I - "$app_dir/.env" "$admin_domain" "$mini_domain" "$state_dir" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+env_file, admin, mini, state = sys.argv[1:]
+expected = {
+    "ADMIN_WEB_ORIGIN": f"https://{admin}",
+    "MINI_APP_ORIGIN": f"https://{mini}",
+    "DB_PATH": f"{state}/database/shop.sqlite3",
+    "ADMIN_DB_PATH": f"{state}/database/admin.sqlite3",
+    "BACKUP_DIR": f"{state}/backups",
+}
+patterns = {
+    "BOT_TOKEN": r"[0-9]+:[A-Za-z0-9_-]{20,100}",
+    "FERNET_KEY": r"[A-Za-z0-9_-]{43}=",
+    "BACKUP_ENCRYPTION_KEY": r"[A-Za-z0-9_-]{43}=",
+    "BACKUP_SCHEDULER_ENABLED": r"[01]",
+    "OWNER_USERNAME": r"[A-Za-z0-9_.-]{3,64}",
+    "OWNER_TELEGRAM_ID": r"[1-9][0-9]{0,18}",
+    "MINI_APP_BOT_USERNAME": r"[A-Za-z0-9_]{5,32}",
+}
+try:
+    data = {}
+    for line in Path(env_file).read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key in data:
+            raise ValueError
+        data[key] = value
+    if (data.keys() != expected.keys() | patterns.keys()
+            or any(data[key] != value for key, value in expected.items())
+            or any(not re.fullmatch(pattern, data[key]) for key, pattern in patterns.items())
+            or int(data["OWNER_TELEGRAM_ID"]) > 9223372036854775807):
+        raise ValueError
+    print("1" if data["BACKUP_SCHEDULER_ENABLED"] == "1" else "2")
+except (OSError, ValueError):
+    sys.exit(1)
+PY
+    ) || fail 'The saved .env does not match this installer or the selected domain. It was left untouched.'
+}
+
+prepare_source_directories() {
+    find "$app_dir/app" "$app_dir/scripts" -type d -exec chown root:"$service_user" -- {} + \
+        -exec chmod 0750 -- {} +
+}
+
+check_python_modules() {
+    as_service "$app_dir/.venv/bin/python" -B -c '
+from importlib.util import find_spec
+from pathlib import Path
+import os
+
+for name in ("scripts.migrate_database", "app.legacy_bot", "app.services.admin_auth"):
+    expected = Path.cwd().joinpath(*name.split(".")).with_suffix(".py")
+    try:
+        spec = find_spec(name)
+    except ImportError:
+        spec = None
+    if spec is None or spec.origin != str(expected) or not os.access(expected, os.R_OK):
+        raise SystemExit(f"The service account cannot locate or read {name}.")
+' || fail 'Python module discovery failed before database migration.'
 }
 
 managed_config() {
@@ -327,7 +420,12 @@ else
     rerun=0
 fi
 
-if (( ! rerun )); then
+resume=0
+if (( ! rerun )) && present "$app_dir/.env"; then
+    resume=1
+fi
+
+if (( ! rerun && ! resume )); then
     for path in "$app_dir" "$state_dir" "$source_dir/.env"; do
         if present "$path"; then
             fail "Existing installation path or configuration detected at $path. Back up any existing databases before proceeding. See deploy/install.md and deploy/backups-and-restore.md."
@@ -339,15 +437,22 @@ if (( ! rerun )); then
             \( -name '*.sqlite*' -o -name '*.db*' \) -print -quit)
         [[ -z $existing_database ]] || fail 'An existing database was detected in the checkout. Back it up and use a clean checkout and destination.'
     fi
+    if getent passwd "$service_user" >/dev/null || getent group "$service_user" >/dev/null; then
+        fail "The $service_user account or group already exists. Back up any associated databases and see deploy/install.md for recovery guidance."
+    fi
+fi
+if (( ! rerun )); then
     for unit in "$bot_unit" "$web_unit" shopbot.service; do
         if present "$unit_dir/$unit" || present "$unit_dir/$unit.d" || systemctl cat "$unit" >/dev/null 2>&1 ||
             systemctl is-active --quiet "$unit"; then
             fail "Existing service or service configuration detected for $unit. Back up its data before upgrading."
         fi
     done
-    if getent passwd "$service_user" >/dev/null || getent group "$service_user" >/dev/null; then
-        fail "The $service_user account or group already exists. Back up any associated databases and see deploy/install.md for recovery guidance."
-    fi
+fi
+if (( resume )); then
+    getent passwd "$service_user" >/dev/null && getent group "$service_user" >/dev/null ||
+        fail "The saved installation is missing the $service_user account or group."
+    validate_resume
 fi
 
 trap 'status=$?; printf "Installation stopped (status %s). No recovery files were removed. Review the installation guide before retrying.\n" "$status" >&2' ERR
@@ -365,66 +470,65 @@ fi
 
 /usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' || fail 'Python 3.10 or newer is required.'
 
-if [[ $mode == 1 ]]; then
-    generate_key() {
-        /usr/bin/python3 -I -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii"))'
-    }
-    fernet_key=$(generate_key)
-    backup_key=$(generate_key)
-fi
+if (( ! resume )); then
+    if [[ $mode == 1 ]]; then
+        generate_key() {
+            /usr/bin/python3 -I -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii"))'
+        }
+        fernet_key=$(generate_key)
+        backup_key=$(generate_key)
+    fi
 
-useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$service_user"
-mkdir -m 0750 -- "$app_dir" "$state_dir"
-chown root:"$service_user" "$app_dir" "$state_dir"
-install -d -m 0700 -o "$service_user" -g "$service_user" "$state_dir/database" "$state_dir/backups"
-(
-    cd -- "$source_dir"
-    find app -type f -name '*.py' -exec bash -c '
-        destination=$1
-        group=$2
-        shift 2
-        for path do
-            install -D -m 0640 -o root -g "$group" -- "$path" "$destination/$path" || exit
+    useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$service_user"
+    mkdir -m 0750 -- "$app_dir" "$state_dir"
+    chown root:"$service_user" "$app_dir" "$state_dir"
+    install -d -m 0700 -o "$service_user" -g "$service_user" "$state_dir/database" "$state_dir/backups"
+    (
+        cd -- "$source_dir"
+        find app -type f -name '*.py' -exec bash -c '
+            destination=$1
+            group=$2
+            shift 2
+            for path do
+                install -D -m 0640 -o root -g "$group" -- "$path" "$destination/$path" || exit
+            done
+        ' bash "$app_dir" "$service_user" {} +
+        for path in run.py bot.py requirements.txt scripts/migrate_database.py scripts/restore_backup.py \
+                    app/mini_app/index.html app/mini_app/shop.css app/mini_app/shop.js; do
+            install -D -m 0640 -o root -g "$service_user" -- "$path" "$app_dir/$path"
         done
-    ' bash "$app_dir" "$service_user" {} +
-    for path in run.py bot.py requirements.txt scripts/migrate_database.py scripts/restore_backup.py \
-                app/mini_app/index.html app/mini_app/shop.css app/mini_app/shop.js; do
-        install -D -m 0640 -o root -g "$service_user" -- "$path" "$app_dir/$path"
-    done
-)
+    )
 
-# Package installation runs as the unprivileged account before any app secrets are written.
-install -d -m 0750 -o "$service_user" -g "$service_user" "$app_dir/.venv"
-as_service /usr/bin/python3 -m venv "$app_dir/.venv"
-as_service "$app_dir/.venv/bin/python" -I -m pip --isolated --require-virtualenv --disable-pip-version-check \
-    install --no-cache-dir -r "$app_dir/requirements.txt"
-chown -hR root:"$service_user" "$app_dir/.venv"
-chmod -R go-w -- "$app_dir/.venv"
+    # Package installation runs as the unprivileged account before any app secrets are written.
+    install -d -m 0750 -o "$service_user" -g "$service_user" "$app_dir/.venv"
+    as_service /usr/bin/python3 -m venv "$app_dir/.venv"
+    as_service "$app_dir/.venv/bin/python" -I -m pip --isolated --require-virtualenv --disable-pip-version-check \
+        install --no-cache-dir -r "$app_dir/requirements.txt"
+    chown -hR root:"$service_user" "$app_dir/.venv"
+    chmod -R go-w -- "$app_dir/.venv"
 
-(
-    umask 077
-    set -o noclobber
-    {
-        printf 'BOT_TOKEN=%s\nFERNET_KEY=%s\n' "$bot_token" "$fernet_key"
-        printf 'BACKUP_ENCRYPTION_KEY=%s\nBACKUP_SCHEDULER_ENABLED=%s\n' "$backup_key" "$scheduler_enabled"
-        printf 'OWNER_USERNAME=%s\nOWNER_TELEGRAM_ID=%s\nADMIN_WEB_ORIGIN=https://%s\n' \
-            "$owner_username" "$owner_id" "$admin_domain"
-        printf 'MINI_APP_ORIGIN=https://%s\nMINI_APP_BOT_USERNAME=%s\n' "$mini_domain" "$bot_username"
-        printf 'DB_PATH=%s/database/shop.sqlite3\nADMIN_DB_PATH=%s/database/admin.sqlite3\nBACKUP_DIR=%s/backups\n' \
-            "$state_dir" "$state_dir" "$state_dir"
-    } > "$app_dir/.env"
-)
+    (
+        umask 077
+        set -o noclobber
+        {
+            printf 'BOT_TOKEN=%s\nFERNET_KEY=%s\n' "$bot_token" "$fernet_key"
+            printf 'BACKUP_ENCRYPTION_KEY=%s\nBACKUP_SCHEDULER_ENABLED=%s\n' "$backup_key" "$scheduler_enabled"
+            printf 'OWNER_USERNAME=%s\nOWNER_TELEGRAM_ID=%s\nADMIN_WEB_ORIGIN=https://%s\n' \
+                "$owner_username" "$owner_id" "$admin_domain"
+            printf 'MINI_APP_ORIGIN=https://%s\nMINI_APP_BOT_USERNAME=%s\n' "$mini_domain" "$bot_username"
+            printf 'DB_PATH=%s/database/shop.sqlite3\nADMIN_DB_PATH=%s/database/admin.sqlite3\nBACKUP_DIR=%s/backups\n' \
+                "$state_dir" "$state_dir" "$state_dir"
+        } > "$app_dir/.env"
+    )
+fi
 chown "$service_user":"$service_user" "$app_dir/.env"
 unset bot_token
 
 (
     cd -- "$app_dir"
-    for path in "$state_dir/database/"* "$state_dir/database/".*; do
-        [[ $path == */. || $path == */.. ]] && continue
-        if present "$path"; then
-            fail 'Unexpected database directory contents. Stop and back them up before proceeding.'
-        fi
-    done
+    require_empty_database_directory
+    prepare_source_directories
+    check_python_modules
     as_service "$app_dir/.venv/bin/python" -B -m scripts.migrate_database
     # The plaintext Owner password goes only through stdin and is never stored in .env.
     printf '%s' "$owner_password" | as_service "$app_dir/.venv/bin/python" -B -c '
