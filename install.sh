@@ -1,9 +1,77 @@
 #!/usr/bin/env bash
-# Install from a trusted checkout on a clean Ubuntu or Debian system.
+# Install from a trusted checkout or a commit-pinned GitHub stream.
 set +x
 set +a
 set -Eeuo pipefail
 umask 027
+
+valid_revision() {
+    [[ $1 =~ ^[0-9a-f]{40}$ ]]
+}
+
+stream_retry() {
+    printf 'Retry: TELEGRAMSHOP_INSTALL_REVISION=%s bash <(curl -fsSL https://raw.githubusercontent.com/hcmtech-ci/telegramshop.bot/%s/install.sh)\n' "$1" "$1"
+}
+
+bootstrap_stream() (
+    local revision=$1 work='' log phase
+    umask 077
+    if [[ $EUID != 0 ]] || ! valid_revision "$revision"; then
+        printf 'Source setup requires root and a full Git commit SHA.\n' >&2
+        return 1
+    fi
+    log=$(mktemp /var/log/telegramshop-source.XXXXXXXX.log) || {
+        printf 'Could not create a private source setup log in /var/log.\n' >&2
+        return 1
+    }
+    trap 'if [[ -n $work ]]; then rm -rf -- "$work"; fi' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    for phase in 'Creating source directory' 'Downloading pinned source' 'Extracting pinned source'; do
+        printf '%s\n' "$phase"
+        case "$phase" in
+            'Creating source directory')
+                if work=$(mktemp -d /tmp/telegramshop-source.XXXXXXXX 2>>"$log") &&
+                    mkdir -- "$work/checkout" >>"$log" 2>&1; then continue; fi
+                ;;
+            'Downloading pinned source')
+                if curl -fSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 180 \
+                    --retry 2 --output "$work/project.tar.gz" \
+                    "https://codeload.github.com/hcmtech-ci/telegramshop.bot/tar.gz/$revision" >>"$log" 2>&1; then continue; fi
+                ;;
+            'Extracting pinned source')
+                if tar -xzf "$work/project.tar.gz" --no-same-owner --no-same-permissions \
+                    --strip-components=1 -C "$work/checkout" >>"$log" 2>&1 &&
+                    [[ -f $work/checkout/install.sh && ! -L $work/checkout/install.sh ]]; then continue; fi
+                ;;
+        esac
+        printf 'Failed stage: %s\nLog: %s\nCheck disk space, GitHub access, and the commit SHA.\n' "$phase" "$log" >&2
+        stream_retry "$revision" >&2
+        return 1
+    done
+    printf 'Source log: %s\n' "$log"
+    TELEGRAMSHOP_INSTALL_REVISION=$revision bash "$work/checkout/install.sh"
+)
+
+stream_entry() {
+    local revision=${TELEGRAMSHOP_INSTALL_REVISION:-}
+    if ! valid_revision "$revision"; then
+        printf 'Streamed setup needs TELEGRAMSHOP_INSTALL_REVISION set to the full commit SHA used in the raw URL. See deploy/install.md.\n' >&2
+        return 1
+    fi
+    if ! { exec 3<>/dev/tty; } 2>/dev/null; then
+        printf 'A private interactive terminal is required.\n' >&2
+        return 1
+    fi
+    if (( EUID == 0 )); then
+        bootstrap_stream "$revision" <&3
+    else
+        command -v sudo >/dev/null || { printf 'Run from a root shell or install sudo first.\n' >&2; return 1; }
+        # Pass code and the pin as arguments. sudo never needs the caller's pipe.
+        sudo -- bash -c "$(declare -f valid_revision stream_retry bootstrap_stream)"$'\n''bootstrap_stream "$1"' \
+            telegramshop-source "$revision" <&3
+    fi
+}
 
 readonly app_dir=/opt/telegramshop.bot
 readonly state_dir=/var/lib/telegramshop
@@ -30,8 +98,12 @@ begin_stage() {
 fail() {
     printf '%s\n' "$1" >&2
     if [[ -n $stage ]]; then
-        printf '\nFailed stage: %s\n%s\nLog: %s\n%s\nRetry: sudo bash install.sh\n' \
-            "$stage" "$1" "$log_path" "$next_step" >&3
+        printf '\nFailed stage: %s\n%s\nLog: %s\n%s\n' "$stage" "$1" "$log_path" "$next_step" >&3
+        if valid_revision "${TELEGRAMSHOP_INSTALL_REVISION:-}"; then
+            stream_retry "$TELEGRAMSHOP_INSTALL_REVISION" >&3
+        else
+            printf 'Retry: sudo bash install.sh\n' >&3
+        fi
     fi
     exit 1
 }
@@ -262,6 +334,7 @@ read_saved_installation() {
     esac
     config=$(/usr/bin/python3 -I - "$app_dir/.env" "$state_dir" <<'PY'
 from pathlib import Path
+import ipaddress
 import re
 import sys
 
@@ -288,6 +361,10 @@ try:
             raise ValueError
         data[key] = value
     base = data.get("ADMIN_WEB_ORIGIN", "").removeprefix("https://admin.")
+    trusted = data.pop("ADMIN_TRUSTED_PROXY_IPS", "")
+    if trusted:
+        for address in trusted.split(","):
+            ipaddress.ip_address(address.strip())
     port = data.pop("ADMIN_WEB_PORT", "8080")
     if not re.fullmatch(r"[1-9][0-9]{3,4}", port) or not 1024 <= int(port) <= 65535:
         raise ValueError
@@ -520,6 +597,7 @@ configure_https() {
         fail 'The Certbot renewal timer is not enabled and active.'
 }
 
+install_main() {
 [[ $# -eq 0 ]] || fail 'Use sudo bash install.sh from a trusted checkout. Credentials are read interactively.'
 [[ $EUID -eq 0 ]] || fail 'Run this installer with sudo.'
 [[ -r /etc/os-release && -d /run/systemd/system ]] || fail 'Ubuntu or Debian with systemd is required.'
@@ -549,14 +627,17 @@ flock -n 9 || fail 'Another Telegram shop installation is running.'
 
 readonly email_pattern='^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
 trap 'cancel 130' INT
-detect_installation
-prompt_setup
-
-# No package, application, or proxy changes occur before confirmation.
+# Reserve a private log for preflight failures as well as installation failures.
 log_path=$(mktemp /var/log/telegramshop-install.XXXXXXXX.log) ||
     fail 'Could not create a private installer log in /var/log.'
 exec >>"$log_path" 2>&1
 trap 'status=$?; fail "Stage command failed (exit $status)."' ERR
+stage='Checking saved installation'
+next_step='Review the saved paths and permissions. Preserve existing data before making repairs.'
+detect_installation
+stage=''
+prompt_setup
+
 
 http_config=$(sed -e "s/__ADMIN_DOMAIN__/$admin_domain/g" -e "s/__MINI_DOMAIN__/$mini_domain/g" "$source_dir/deploy/acme-nginx.conf.template")
 render_https_config() {
@@ -731,19 +812,46 @@ finally:
     (set -o noclobber; printf '%s\n' "$base_domain" > "$database_marker")
 }
 
+http_ok() {
+    local status
+    status=$(curl -sS --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}' "$1") || return 1
+    if [[ $status != 200 ]]; then
+        printf '%s returned HTTP %s\n' "$1" "$status" >&2
+        return 1
+    fi
+}
+
+app_listening() {
+    local pid sockets
+    pid=$(systemctl show -p MainPID --value "$web_unit") || return 1
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+    sockets=$(ss -H -ltnp "( sport = :$backend_port )") || return 1
+    awk -v address="127.0.0.1:$backend_port" -v owner="pid=$pid," '
+        $4 == address && index($0, owner) { loopback = 1 }
+        $4 != address && index($0, owner) { exposed = 1 }
+        END { exit !(loopback && !exposed) }' <<<"$sockets"
+}
+
 check_app_https() {
     local attempt
-    for attempt in {1..10}; do
-        if curl -fsS --noproxy '*' --max-time 3 -o /dev/null "http://127.0.0.1:$backend_port/login" &&
-            curl -fsS --noproxy '*' --max-time 3 --resolve "$admin_domain:443:127.0.0.1" \
-            -o /dev/null "https://$admin_domain/login" &&
-            curl -fsS --noproxy '*' --max-time 3 --resolve "$mini_domain:443:127.0.0.1" \
-                -o /dev/null "https://$mini_domain/mini"; then
+    for attempt in {1..5}; do
+        if app_listening && http_ok "http://127.0.0.1:$backend_port/login" &&
+            http_ok "https://$admin_domain/login" && http_ok "https://$mini_domain/mini"; then
             return 0
         fi
         sleep 1
     done
     return 1
+}
+
+check_bot_startup() {
+    local before after
+    systemctl is-active --quiet "$bot_unit" || return 1
+    before=$(systemctl show -p MainPID --value "$bot_unit") || return 1
+    [[ $before =~ ^[1-9][0-9]*$ ]] || return 1
+    sleep 6
+    after=$(systemctl show -p MainPID --value "$bot_unit") || return 1
+    [[ $after == "$before" ]] && systemctl is-active --quiet "$bot_unit"
 }
 
 report_unit() {
@@ -828,33 +936,41 @@ else
     fi
 fi
 
-printf '\nHTTPS: TLS certificate verified for both hosts · certbot.timer active\n' >&3
+printf '\nTLS certificates verified · certbot.timer active\n' >&3
 report_unit "$web_unit"
 report_unit "$bot_unit"
-if (( started_services )) &&
-    { ! systemctl is-active --quiet "$web_unit" || ! systemctl is-active --quiet "$bot_unit"; }; then
-    fail 'A requested application service did not stay active.'
+if systemctl is-active --quiet "$web_unit" || (( started_services )) || [[ $mode == 2 ]]; then
+    begin_stage 'Checking app listener and HTTPS routes' \
+        "Check sudo systemctl status $web_unit and its journal. Check both URLs from another network if the VPS cannot reach its public IP."
+    check_app_https || fail 'The app listener or an HTTPS route failed its check. The sites are not ready.'
+    printf 'Admin login and Mini App: HTTP 200 over public HTTPS from this VPS\n' >&3
+else
+    printf 'Admin Web App is stopped. HTTPS routes are not ready.\n' >&3
+    printf 'Start the web app: sudo systemctl enable --now %s\n' "$web_unit" >&3
 fi
-if [[ $mode == 2 ]] && ! systemctl is-active --quiet "$web_unit"; then
-    fail 'The recovery Admin Web App is not active.'
-fi
-if systemctl is-active --quiet "$web_unit"; then
-    if check_app_https; then
-        printf 'Admin login and Mini App pages: reachable through local HTTPS\n' >&3
+if [[ $mode == 1 ]]; then
+    if systemctl is-active --quiet "$bot_unit" || (( started_services )); then
+        begin_stage 'Checking Telegram bot startup' \
+            "Check sudo systemctl status $bot_unit and its journal. Confirm the token and stop any other bot instance using it."
+        check_bot_startup || fail 'The Telegram bot process did not stay active.'
+        printf 'Telegram bot: systemd process stayed active. Check bot replies in Telegram.\n' >&3
     else
-        begin_stage 'Checking app pages over HTTPS' "Check sudo systemctl status $web_unit and its journal before retrying."
-        fail 'TLS passed, but the app pages did not respond successfully.'
+        printf 'Telegram bot is stopped.\nStart the bot: sudo systemctl enable --now %s\n' "$bot_unit" >&3
     fi
 fi
 printf 'Admin login: https://%s/login\nMini App:    https://%s/mini\n' "$admin_domain" "$mini_domain" >&3
-started_services=0
 if [[ $mode == 1 ]]; then
-    if ! systemctl is-active --quiet "$bot_unit" || ! systemctl is-active --quiet "$web_unit"; then
-        printf 'To start services: sudo systemctl enable --now %s %s\n' "$web_unit" "$bot_unit" >&3
-    fi
     printf 'Press Start in the Telegram bot once from the Owner account to receive backups and alerts.\n' >&3
     printf 'Store FERNET_KEY and BACKUP_ENCRYPTION_KEY from %s/.env securely off the VPS.\n' "$app_dir" >&3
 else
     printf 'Apply the backup using deploy/install.md. The bot is stopped and backup scheduling is off.\n' >&3
 fi
 printf 'Optional BotFather menu or Main Mini App URL: https://%s/mini\nLog: %s\n' "$mini_domain" "$log_path" >&3
+
+}
+
+if [[ ${BASH_SOURCE[0]} == /dev/fd/* || ${BASH_SOURCE[0]} == /proc/*/fd/* ]]; then
+    stream_entry "$@"
+else
+    install_main "$@"
+fi

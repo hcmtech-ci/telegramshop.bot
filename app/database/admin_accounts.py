@@ -6,6 +6,8 @@ from pathlib import Path
 import sqlite3
 
 from app.config.database import DB_PATH, PROJECT_ROOT
+from app.database.security_schema import migrate_security
+from app.services.permissions import ACCOUNT_SECURITY
 
 
 def separate_admin_path():
@@ -77,6 +79,7 @@ def migrate_admin(connection):
         )
             """)
             connection.execute("CREATE INDEX IF NOT EXISTS admin_sessions_account ON admin_sessions(account_id)")
+            migrate_security(connection)
             if connection.execute("PRAGMA foreign_key_check").fetchone():
                 raise sqlite3.IntegrityError("Admin account migration would invalidate an existing session.")
     finally:
@@ -90,16 +93,15 @@ def read_admins(telegram_id=None):
         path = separate_admin_path()
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as connection:
             connection.row_factory = sqlite3.Row
-            if telegram_id is None:
-                return connection.execute("""
-                    SELECT telegram_id FROM admin_accounts
-                    WHERE active = 1 AND role IN ('owner', 'admin') AND telegram_id IS NOT NULL
-                    ORDER BY telegram_id
-                """).fetchall()
-            return connection.execute("""
-                SELECT id, username, role, telegram_id FROM admin_accounts
-                WHERE active = 1 AND role IN ('owner', 'admin') AND telegram_id = ?
-            """, (telegram_id,)).fetchone()
+            rows = connection.execute(f"""
+                SELECT a.id, a.username, a.role, a.telegram_id, {ACCOUNT_SECURITY}
+                FROM admin_accounts a
+                WHERE a.active = 1 AND a.telegram_id IS NOT NULL
+                    AND (? IS NULL OR a.telegram_id = ?)
+                ORDER BY a.telegram_id
+            """, (telegram_id, telegram_id)).fetchall()
+            usable = [row for row in rows if not row["totp_required"] or row["has_totp"]]
+            return usable if telegram_id is None else next(iter(usable), None)
     except (sqlite3.Error, OSError, RuntimeError):
         return [] if telegram_id is None else None
 

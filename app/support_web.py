@@ -72,13 +72,15 @@ def claim_label(row):
 async def inbox(request):
     offset = numeric(request.query.get("offset", "0"), allow_zero=True)
     rows = await asyncio.to_thread(store.conversation_page, offset)
-    items = "".join(f'<article class="card"><h2><a href="/support/{row["customer_id"]}">{customer_label(row)}</a></h2>'
-                    f'<p>{unread_label(row)} · {claim_label(row)} · {escape(row["last_at"] or row["created_at"])}</p></article>'
+    items = "".join(f'<li class="queue-row"><div><strong>{customer_label(row)}</strong>'
+                    f'<p>{unread_label(row)} · {claim_label(row)} · {escape(row["last_at"] or row["created_at"])}</p></div>'
+                    f'<a class="control" href="/support/{row["customer_id"]}" aria-label="{customer_label(row)} စကားဝိုင်း ဖွင့်ရန်">ဖွင့်ရန်</a></li>'
                     for row in rows[:store.THREAD_PAGE])
     earlier = (f'<a href="/support?offset={max(0, offset - store.THREAD_PAGE)}">ယခင်</a>' if offset else "")
     later = (f'<a href="/support?offset={offset + store.THREAD_PAGE}">နောက်ထပ်</a>'
              if len(rows) > store.THREAD_PAGE else "")
-    return page("အကူအညီ Inbox", f'{items or "<p>စကားဝိုင်း မရှိသေးပါ။</p>"}'
+    queue = f'<ul class="records">{items}</ul>' if items else "<p>စကားဝိုင်း မရှိသေးပါ။</p>"
+    return page("အကူအညီ Inbox", f"{queue}"
                 f'<nav class="pager" aria-label="စကားဝိုင်း စာမျက်နှာများ">{earlier}{later}</nav>')
 
 
@@ -101,7 +103,7 @@ def status_button(customer_id, token, action, label, fields=""):
 
 
 @routes.get(r"/support/{customer_id:[0-9]{1,19}}")
-async def thread_page(request):
+async def thread_page(request, draft="", error="", status=200):
     customer_id = numeric(request.match_info["customer_id"])
     before = numeric(request.query["before"]) if "before" in request.query else None
     thread, rows = await asyncio.to_thread(store.conversation, customer_id, before)
@@ -127,19 +129,21 @@ async def thread_page(request):
         actions.append(status_button(customer_id, token, "release", "တာဝန် ပြန်လွှတ်ရန်"))
     reply = ""
     if before is None and thread["claimed_by"] in (None, actor["id"]):
-        reply = f"""<section class="card"><h2>စာပြန်ရန်</h2>
+        reply = f"""<section class="card editor"><h2>စာပြန်ရန်</h2>
 <form class="fields" action="/support/{customer_id}/reply" method="post">
 {token}<input type="hidden" name="nonce" value="{secrets.token_hex(16)}">
 <input type="hidden" name="latest" value="{thread["last_message_id"]}">
-<label>စာ <textarea name="body" rows="5" maxlength="{telegram.reply_limit()}" required></textarea></label>
+<label>စာ <textarea name="body" rows="5" maxlength="{telegram.reply_limit()}" required>{escape(draft)}</textarea></label>
 <div><button class="primary">Telegram သို့ စာပြန်ပို့ရန်</button></div></form></section>"""
     history = await asyncio.to_thread(store.recent_events, customer_id)
     log = "".join(f'<li>{escape(row["created_at"])} · {escape(row["actor_username"])} · '
                   f'{escape(row["action"])}</li>' for row in history)
     audit = f'<details><summary>မကြာသေးမီ လုပ်ဆောင်မှုများ</summary><ul>{log}</ul></details>' if log else ""
-    return page("အကူအညီ စကားဝိုင်း", f"""<h2>{customer_label(thread)}</h2>
+    alert = f'<p class="notice error" role="alert">{escape(error)}</p>' if error else ""
+    return page("အကူအညီ စကားဝိုင်း", f"""<a class="control" href="/support">စာရင်းသို့ ပြန်သွားရန်</a>
+{alert}<h2>{customer_label(thread)}</h2>
 <p>{unread_label(thread)} · {claim_label(thread)}</p><div class="actions">{"".join(actions)}</div>
-<nav class="pager" aria-label="စာတို စာမျက်နှာများ">{"".join(pager)}</nav>{cards}{reply}{audit}""")
+<nav class="pager" aria-label="စာတို စာမျက်နှာများ">{"".join(pager)}</nav>{cards}{reply}{audit}""", status)
 
 
 def notice(customer_id, text, status):
@@ -182,6 +186,8 @@ async def change(request):
             seen = numeric(form.get("seen", ""), allow_zero=True) if action == "read" else None
             await asyncio.to_thread(store.change_status, customer_id, action, actor, seen)
     except store.SupportConflict as error:
+        if action == "reply":
+            return await thread_page(request, form.get("body", ""), str(error), 409)
         return notice(customer_id, str(error), 409)
     except sqlite3.Error:
         return notice(customer_id, "Could not update support history. Reload before sending another reply.", 503)

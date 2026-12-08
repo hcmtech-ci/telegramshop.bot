@@ -16,6 +16,7 @@ import zlib
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.database.backup_runtime import BackupError, data_paths
+from app.database.security_schema import SECURITY_OBJECTS, migrate_security
 from app.services.panel_status import PanelInputError, credential_cipher
 
 
@@ -158,12 +159,24 @@ def validated_snapshots(encrypted, cipher):
                             destination.write(chunk)
                     if hash_file(restored) != records[name].get("sha256"):
                         raise BackupError("A database snapshot checksum does not match.")
-                    # Validate equality before running integrity checks against the uploaded data.
+                    migrate = False
                     with closing(readonly(targets[name])) as current, closing(readonly(restored)) as incoming:
                         expected = schema_id(current)
-                        if schema_id(incoming) != expected or records[name].get("schema") != expected:
-                            raise BackupError("Archive schema differs from this installation.")
+                        observed = schema_id(incoming)
+                        if records[name].get("schema") != observed:
+                            raise BackupError("The database schema does not match its manifest.")
+                        if observed != expected:
+                            baseline = [entry for entry in catalog(current) if entry[1] not in SECURITY_OBJECTS]
+                            if name != "admin.sqlite3" or catalog(incoming) != baseline:
+                                raise BackupError("Archive schema differs from this installation.")
+                            migrate = True
                         validate_db(incoming)
+                    if migrate:
+                        with closing(sqlite3.connect(restored)) as upgraded, upgraded:
+                            migrate_security(upgraded)
+                            if schema_id(upgraded) != expected:
+                                raise BackupError("The archived Admin schema could not be upgraded.")
+                            validate_db(upgraded)
         except BackupError:
             raise
         except (BadZipFile, zlib.error, EOFError, ValueError, RecursionError,
@@ -188,7 +201,9 @@ def validate_recovery(snapshots):
         """, (owner[0], owner[2])).fetchone():
             raise BackupError("The local Owner username or Telegram ID conflicts with an archived Admin.")
 
-    with closing(readonly(snapshots["shop.sqlite3"])) as shop:
+    with closing(readonly(snapshots["shop.sqlite3"])) as shop, closing(
+        readonly(snapshots["admin.sqlite3"])
+    ) as accounts:
         try:
             cipher = credential_cipher()
             encrypted = shop.execute("""
@@ -197,8 +212,11 @@ def validate_recovery(snapshots):
             """)
             for (value,) in encrypted:
                 cipher.decrypt(value.encode("ascii"))
+            for (value,) in accounts.execute("""SELECT f.secret_enc FROM account_factors f
+                    JOIN admin_accounts a ON a.id = f.account_id WHERE a.role = 'admin'"""):
+                cipher.decrypt(value.encode("ascii"))
         except (PanelInputError, InvalidToken, UnicodeError, AttributeError):
-            raise BackupError("Use the original FERNET_KEY to recover panel and monitoring credentials.") from None
+            raise BackupError("Use the original FERNET_KEY to recover encrypted panel, monitoring and Admin factor settings.") from None
     return owner
 
 
@@ -236,12 +254,25 @@ def restore_data(snapshots, owner):
         ) as accounts, db:
             db.execute("BEGIN EXCLUSIVE")
             replace_tables(db, "main", shop)
-            replace_tables(db, "accounts", accounts, omit=("admin_sessions",))
+            local_factor = db.execute("""SELECT secret_enc, last_counter FROM accounts.account_factors
+                WHERE account_id = (SELECT id FROM accounts.admin_accounts WHERE role = 'owner')""").fetchone()
+            local_codes = db.execute("""SELECT code_hash FROM accounts.account_recovery_codes
+                WHERE account_id = (SELECT id FROM accounts.admin_accounts WHERE role = 'owner')""").fetchall()
+            replace_tables(db, "accounts", accounts, omit=("admin_sessions", "admin_session_security",
+                 "factor_enrollments", "admin_auth_limits", "account_recovery_codes"))
             db.execute("""
                 UPDATE accounts.admin_accounts
                 SET username = ?, password_hash = ?, telegram_id = ?, active = ?, created_at = ?, updated_at = ?
                 WHERE role = 'owner'
             """, owner)
+            owner_id = db.execute("SELECT id FROM accounts.admin_accounts WHERE role = 'owner'").fetchone()[0]
+            db.execute("DELETE FROM accounts.account_factors WHERE account_id = ?", (owner_id,))
+            if local_factor:
+                db.execute("INSERT INTO accounts.account_factors VALUES (?, ?, ?)", (owner_id, *local_factor))
+            db.executemany("INSERT INTO accounts.account_recovery_codes VALUES (?, ?)",
+                           ((owner_id, code[0]) for code in local_codes))
+            counter = int(datetime.now(timezone.utc).timestamp()) // 30
+            db.execute("UPDATE accounts.account_factors SET last_counter = max(last_counter, ?)", (counter,))
             for alias in ("main", "accounts"):
                 if db.execute(f"PRAGMA {alias}.integrity_check").fetchall() != [("ok",)] or db.execute(
                     f"PRAGMA {alias}.foreign_key_check"

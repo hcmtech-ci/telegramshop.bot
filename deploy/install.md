@@ -1,6 +1,6 @@
 # Install Telegram Shop on a VPS
 
-Use a trusted project checkout and a private interactive terminal on an Ubuntu or Debian VPS with systemd and Python 3.10 or newer. Run the commands from the project root.
+Use a private interactive terminal on an Ubuntu or Debian VPS with systemd and Python 3.10 or newer. The installer supports a trusted checkout or a commit-pinned GitHub download.
 
 ## Before you start
 
@@ -15,11 +15,28 @@ Use direct DNS records with proxying disabled. Every published address must reac
 
 Have a Let’s Encrypt contact email, the bot token and public username, and the Owner username and numeric Telegram ID ready. The recovery Owner password accepts 6–128 characters.
 
-## Fresh installation
+## Start the installer
 
-```sh
+**From a checkout**, run this from the project root:
+
+```bash
 sudo bash install.sh
 ```
+
+**From an empty directory**, replace `PASTE_THE_REVIEWED_COMMIT_SHA` with the full 40-character SHA of a published commit that contains the streamed installer. Run this in Bash:
+
+```bash
+revision=PASTE_THE_REVIEWED_COMMIT_SHA
+installer_url="https://raw.githubusercontent.com/hcmtech-ci/telegramshop.bot/$revision/install.sh"
+TELEGRAMSHOP_INSTALL_REVISION="$revision" bash <(
+  curl -fsSL "$installer_url" ||
+    printf '\n%s\n' 'printf "Could not download install.sh. Check GitHub access and the commit SHA.\n" >&2; exit 1'
+)
+```
+
+Use the same SHA in both places. The process-substitution path carries only the script bytes, so the installer needs the SHA supplied separately. Run the outer Bash command as your usual user. The launcher uses sudo through the terminal, downloads the full archive for that SHA into a private temporary directory, and opens the same wizard as a checkout. It cleans up that directory when setup exits. The command needs Bash and curl, plus sudo if you are outside a root shell. Source download or extraction errors report a root-only log under `/var/log/telegramshop-source.*.log`.
+
+## Fresh installation
 
 1. Choose **1 · Fresh Install**. Enter the base domain, contact email, bot settings, and Owner credentials. The wizard hides the token and password. It retries an invalid field twice and restarts the wizard on the third invalid entry. Ctrl+C or end of input exits.
 2. Confirm the summary showing the installation mode, both hostnames, and the required ports. Package installation and system changes begin after confirmation. The wizard installs missing system packages and Python dependencies, sets up the service account and two systemd units, migrates blank databases, and seeds the Owner. Plans, payment accounts, panels, and customer records start empty.
@@ -41,7 +58,9 @@ Nginx serves the HTTP-01 challenge on TCP 80 and redirects other requests to TCP
 
 The internal app uses TCP **8080** by default. If that port is occupied during fresh installation or restore preparation, the wizard suggests a free port. Press Enter to accept it or enter another unused TCP port from 1024 to 65535. Leave the existing listener running. The selected port appears in the setup summary and is saved as `ADMIN_WEB_PORT` in the protected `.env`. Apply the same port to every upstream if adapting the Nginx templates for a manual deployment.
 
-The wizard checks trusted TLS for both hostnames from the VPS and checks the Admin login and Mini App pages when the web service is running. Systemd status reflects the local processes. Check public access and bot operation from another network and Telegram. Certbot’s timer renews the certificate using the same webroot and reloads Nginx after renewal.
+The wizard verifies trusted TLS for both hostnames. When the Admin Web App runs, the wizard checks that its systemd process owns the configured loopback listener and that both the Admin login and Mini App return HTTP 200 over their public HTTPS URLs from the VPS. If the VPS cannot reach its own public IP, check the URLs from another network to distinguish that routing limitation from a broken deployment. If you leave the app stopped, the wizard reports the routes as unavailable and prints the start commands. A 502 usually means Nginx cannot reach the app. Check `sudo systemctl status telegramshop-admin.service`.
+
+Bot startup is checked separately by verifying that its systemd process stays active. Press **Start** in Telegram to verify the bot replies. Certbot’s timer renews the certificate using the same webroot and reloads Nginx after renewal.
 
 ```sh
 sudo systemctl status certbot.timer
@@ -56,7 +75,7 @@ Keep public DNS and TCP 80/443 in place for renewal. For manual proxy deployment
 sudo bash install.sh
 ```
 
-Choose **3 · Resume Setup** when offered. A recognized partial install reuses the domain, bot settings, keys, and saved contact email. Enter the Owner password again if database setup did not complete. A recognized completed install goes straight to confirmation and verifies HTTPS and service status without replacing the code or databases. Use the separate deployment procedure for code updates.
+From an empty directory, rerun the same commit-pinned command above. Choose **3 · Resume Setup** when offered. A recognized partial install reuses the domain, bot settings, keys, and saved contact email. Enter the Owner password again if database setup did not complete. A recognized completed install goes straight to confirmation and verifies HTTPS and service status without replacing the code or databases. Use the separate deployment procedure for code updates.
 
 Resume and reruns reuse the saved internal port. Older installations without `ADMIN_WEB_PORT` use 8080. If a different service has taken the saved port while Telegram Shop is stopped, identify it with `sudo ss -ltnp 'sport = :8080'` (substitute the saved port). Resolve the conflict with that service’s operator before retrying. Coordinate any deliberate Telegram Shop port change across the app configuration and both Nginx upstreams.
 
@@ -69,6 +88,8 @@ If there is an unexpected existing path, a changed proxy or service configuratio
 ```sh
 sudo bash install.sh
 ```
+
+From an empty directory, use the commit-pinned command above.
 
 1. Choose **2 · Prepare for Backup Restore** and enter the original `FERNET_KEY` and `BACKUP_ENCRYPTION_KEY` from secure storage. Use a recovery Owner username and Telegram ID that do not conflict with an archived Admin account. Stop the old bot before using the token on the replacement VPS.
 2. The wizard starts only the Admin Web App for recovery. The bot stays stopped and backup scheduling remains disabled. Sign in at `https://admin.<base-domain>/login` with the recovery Owner and stage the archive in **Restore app data**.
@@ -86,6 +107,8 @@ sudo bash install.sh
    ```
 
 Use the local recovery Owner credentials after restore. The archive key can differ from the configured backup key if an older archive predates key rotation. Monitoring agents remain a separate [panel VPS installation](host-monitoring.md).
+
+For 2FA enrollment, trusted proxy settings, and emergency Owner recovery, see [Account security](account-security.md).
 
 ## Reset an existing Owner password
 

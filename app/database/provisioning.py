@@ -12,7 +12,7 @@ EMAIL_LIMIT = 64
 PREFIX = "provisioning.client."
 
 
-def reserve_client(panel_id, inbound_id, user_id, reference, occupied, legacy=None):
+def reserve_client(panel_id, inbound_id, user_id, reference, occupied, legacy=None, display_name=None):
     key = PREFIX + reference
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -28,7 +28,9 @@ def reserve_client(panel_id, inbound_id, user_id, reference, occupied, legacy=No
         else:
             person = db.execute("SELECT name, first_name, last_name FROM users WHERE id = ?", (user_id,)).fetchone()
             name = person["name"] if person else None
-            if name == "Customer" and not (person["first_name"] or person["last_name"]):
+            if display_name is not None:
+                name = display_name
+            elif name == "Customer" and not (person["first_name"] or person["last_name"]):
                 name = None  # Wallet adjustments can create a placeholder before the first bot interaction.
             base = "-".join((name or "").split()) or f"TG-{user_id}"
             taken = {address.casefold() for address in occupied}

@@ -395,7 +395,22 @@ DEFAULTS = {
     "bot_redeem_customer_code_3": ("Bot screens", '❌ ဒီ code ကို အခြားသူက အသုံးပြုသွားပါပြီ။'),
 }
 
+
+DEFAULTS.update({
+    "security_login_alert": ("လုံခြုံရေး", "Admin ဝင်ရောက်မှု အကြိမ်ကြိမ် မအောင်မြင်ပါ။ လုံခြုံရေးမှတ်တမ်းကို စစ်ဆေးပါ။"),
+    "button_my_keys": ("Key များ", "ကျွန်ုပ်၏ Key များ"),
+    "customer_keys_empty": ("Key များ", "ထုတ်ပေးထားသော Key မရှိသေးပါ။"),
+    "customer_key_usage": ("Key များ", "{plan_name} · #{key_id}\nကျန်ဒေတာ {remaining} / {quota}\nကျန်ရက် {days}\nသက်တမ်းကုန်ဆုံးချိန် {expiry}"),
+    "key_subscription_label": ("Key များ", "Subscription Link ကူးရန်"),
+    "key_config_label": ("Key များ", "Config Key ကူးရန်"),
+    "key_usage_unavailable": ("Key များ", "မရရှိပါ"),
+    "key_usage_unlimited": ("Key များ", "အကန့်အသတ်မရှိ"),
+    "key_usage_first_use": ("Key များ", "ပထမဆုံးအသုံးပြုချိန်မှ စမည်"),
+    "key_usage_expired": ("Key များ", "သက်တမ်းကုန်ပြီ"),
+})
+
 LIMITS = {
+    "customer_key_usage": 1000, "key_subscription_label": 64, "key_config_label": 64,
     "bot_cancel_shop": 200,
     "bot_confirm_catalog_plan": 200,
     "bot_confirm_catalog_plan_2": 200,

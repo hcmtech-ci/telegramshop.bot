@@ -36,6 +36,19 @@ def _string_list(value):
         return [part.strip() for part in text.replace('\n',',').split(',') if part.strip()]
     return [str(value)]
 
+
+def _online_identities(items):
+    if not isinstance(items, list):
+        raise XUIError("Panel did not return an online client list.")
+    emails = set()
+    for item in items:
+        email = item.get("email") if isinstance(item, dict) else item
+        if not isinstance(email, str) or not email.strip():
+            raise XUIError("Panel returned an invalid online client identity.")
+        emails.add(email)
+    return emails
+
+
 class XUIPanel:
     def __init__(self,base_url,username,password,share_host=None,verify_tls=True,*,strict=False,resolver=None,timeout=TIMEOUT):
         self.base=base_url.rstrip('/'); self.username=username; self.password=password
@@ -131,21 +144,15 @@ class XUIPanel:
                 if 'HTTP 404' in str(e) or 'HTTP 405' in str(e): last_error=e; continue
                 raise
             if isinstance(response,dict) and response.get('success') is False:
+                if self.strict:
+                    raise XUIError("Panel rejected the online client request.")
                 raise XUIError('3x-ui online client API အမှား: '+str(response.get('msg','မသိပါ')))
             result=_obj(response)
             if self.strict:
                 if isinstance(result, dict):
                     result = next((result[key] for key in ('emails', 'online', 'onlines', 'clients')
                                    if key in result), None)
-                if not isinstance(result, list):
-                    raise XUIError("Panel did not return an online client list.")
-                emails = set()
-                for item in result:
-                    email = item.get("email") if isinstance(item, dict) else item
-                    if not isinstance(email, str) or not email.strip():
-                        raise XUIError("Panel returned an invalid online client identity.")
-                    emails.add(email.strip().casefold())
-                return emails
+                return _online_identities(result)
             if result is None: return set()
             if isinstance(result,str):
                 try: result=json.loads(result)
@@ -164,6 +171,27 @@ class XUIPanel:
                 return emails
             raise XUIError('3x-ui online client API တုံ့ပြန်ချက်ပုံစံမမှန်ပါ။')
         raise XUIError(f'3x-ui online client endpoint မတွေ့ပါ။ Panel version/API ကိုစစ်ပါ။ {last_error or ""}')
+
+    async def online_clients_by_node(self):
+        result = await self._online_node_report("onlinesByGuid")
+        return {node: _online_identities(emails) for node, emails in result.items()}
+
+    async def active_inbound_tags_by_node(self):
+        result = await self._online_node_report("activeInbounds")
+        reports = {}
+        for node, tags in result.items():
+            if tags is None:
+                reports[node] = None  # The panel confirmed this node does not support tag activity.
+            elif isinstance(tags, list) and all(isinstance(tag, str) and tag for tag in tags):
+                reports[node] = set(tags)
+        return reports
+
+    async def _online_node_report(self, endpoint):
+        response = await self._request("POST", f"/panel/api/clients/{endpoint}")
+        result = _obj(response)
+        if not isinstance(response, dict) or response.get("success") is not True or not isinstance(result, dict):
+            raise XUIError("Panel did not return an online node report.")
+        return result
 
     async def hwid_status(self,email):
         """Read the panel's registered HWID count/limit for one client.
@@ -203,7 +231,7 @@ class XUIPanel:
         return [client for client in clients if isinstance(client, dict)] if isinstance(clients, list) else []
 
     async def add_client(self,inbound,user_id,months,devices,tag,duration_days=None,quota_bytes=None,
-                         *, email, client_uuid):
+                         *, email, client_uuid, before_write=None, reconcile_only=False):
         iid=int(inbound.get('id')); protocol=str(inbound.get('protocol','')).lower()
         if quota_bytes is not None and quota_bytes <= 0:
             raise XUIError("Client quota must be positive.")
@@ -235,18 +263,32 @@ class XUIPanel:
                 raise XUIError("The assigned email belongs to a different panel client.")
             if quota_bytes is not None and int(prior.get("totalGB") or 0) != quota_bytes:
                 raise XUIError("Existing panel client quota differs from the order.")
+            if (before_write is not None or reconcile_only) and (
+                (protocol in ("vless", "vmess") and prior.get("id") != credential)
+                or (protocol == "trojan" and prior.get("password") != credential)
+                or type(prior.get("expiryTime")) is not int or prior["expiryTime"] <= 0
+                or str(prior.get("limitIp")) != str(devices)
+                or (prior.get("tgId") not in (None, "", 0, "0") and str(prior["tgId"]) != str(user_id))
+            ):
+                raise XUIError("The observed panel client does not match this issuance.")
             client.update(prior)
         else:
+            if reconcile_only:
+                raise XUIError("No matching panel client to reconcile.")
             # Verify the scheme can be rendered BEFORE a panel mutation.
             uri=self._share_uri(inbound,client)
+            if before_write is not None:
+                await before_write()
             try:
                 payload=await self._request('POST','/panel/api/inbounds/addClient',data={'id':iid,'settings':json.dumps({'clients':[client]},separators=(',',':'))})
             except XUIError as e:
-                if 'HTTP 404' not in str(e): raise
+                if 'HTTP 404' not in str(e) and not (self.strict and str(e) == '3x-ui HTTP 405'): raise
                 # Newer 3x-ui releases moved clients to first-class client records.
                 modern_client=dict(client); modern_client['limitHwid']=int(devices)
                 payload=await self._request('POST','/panel/api/clients/add',json={'client':modern_client,'inboundIds':[iid]})
             if isinstance(payload,dict) and payload.get('success') is False: raise XUIError('Client ဖန်တီးမှု API အမှား: '+str(payload.get('msg','မသိပါ')))
+            if before_write is not None and not (isinstance(payload, dict) and payload.get("success") is True):
+                raise XUIError("Client creation was not confirmed by the panel.")
             # A false response is failure; empty successful response is normal on some versions.
             if isinstance(payload,dict) and payload.get('raw','').strip().lower() in ('false','error'):
                 raise XUIError('Panel က client ဖန်တီးမှု မအောင်မြင်ကြောင်း ပြန်ပို့ပါသည်။ API တုံ့ပြန်ချက်ကို စစ်ဆေးပါ။')

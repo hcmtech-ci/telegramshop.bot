@@ -9,6 +9,8 @@ from html import escape
 from aiohttp import web
 
 from app.database.branding import DEFAULT_NAMES
+from app.admin_forms import csrf_input
+from app.services.permissions import allows
 
 
 STYLE = """
@@ -55,6 +57,25 @@ p { margin:.2rem 0 .55rem; } a { color:var(--link); text-underline-offset:.18em;
 .card, .notice { min-width:0; padding:clamp(.65rem,1.4vw,.95rem); margin-block:.45rem; border:1px solid var(--line);
                  border-radius:.7rem; background:var(--surface); box-shadow:0 .2rem .65rem #12253908; }
 .grid > .card { margin:0; }
+.record-grid { align-items:start; }
+.record-card { display:grid; gap:.35rem; }
+.record-card h2,.record-card h3,.record-card p { margin:0; }
+.record-bar { justify-content:space-between; margin-bottom:.6rem; }
+.control { display:inline-flex; align-items:center; min-height:44px; padding:.25rem .65rem;
+           border:1px solid var(--field-border); border-radius:.5rem; background:var(--surface);
+           text-decoration:none; font-weight:650; }
+.control.primary { background:var(--teal); }
+.record-menu { min-width:0; }
+.record-menu summary { color:var(--link); padding-inline:.35rem; }
+.record-menu[open] > .menu-content { display:grid; justify-items:start; gap:.35rem;
+                                    padding:.4rem; background:var(--tile); border-radius:.5rem; }
+.editor { max-width:43rem; }
+.editor > .actions { margin-bottom:.35rem; }
+.inbound-cards { display:none; }
+.queue-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.15rem .55rem; }
+.queue-row > a { display:inline-flex; align-items:center; min-height:44px; }
+.template-preview { white-space:pre-line; color:var(--muted); font-size:.88rem; }
+.record-description { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 .notice { border-left:.25rem solid var(--teal); }
 .notice.error, [role=alert] { color:#912b33; }
 .notice.error { border-left-color:#ba414c; background:#fff4f4; }
@@ -102,6 +123,10 @@ th { background:var(--tile); font-size:.83rem; }
   .mobile-menu[open] summary { margin-bottom:.4rem; }
   .identity { margin-top:.5rem; }
   .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .inbound-table { display:none; }
+  .inbound-cards { display:grid; gap:.4rem; }
+  .inbound-card { padding:.45rem; border:1px solid var(--line); border-radius:.5rem; }
+  .inbound-card dl { margin:0; }
 }
 """
 STYLE_HASH = base64.b64encode(hashlib.sha256(STYLE.encode("utf-8")).digest()).decode("ascii")
@@ -138,14 +163,14 @@ ADMIN_CONTEXT = ContextVar("admin_page_context", default=None)
 NAVIGATION = (
     ("/", "ခြုံငုံသုံးသပ်ချက်"), ("/panels", "Panel များ"), ("/overview", "Inbound များ"),
     ("/kbzpay", "KBZPay"), ("/plans", "ပလန်များ"), ("/renewals", "Key သက်တမ်းတိုးမှု"),
-    ("/support", "အကူအညီ Inbox"), ("/message-templates", "စာတိုပုံစံများ"),
+    ("/customers", "ဖောက်သည်များ"), ("/support", "အကူအညီ Inbox"), ("/message-templates", "စာတိုပုံစံများ"),
 )
 OWNER_NAVIGATION = (("/branding", "အမှတ်တံဆိပ်"), ("/accounts", "Admin အကောင့်များ"), ("/restore", "ဒေတာ ပြန်ယူရန်"))
 
 
 @contextmanager
 def admin_page_context(request, admin_name):
-    token = ADMIN_CONTEXT.set((request.path, request.get("account"), admin_name))
+    token = ADMIN_CONTEXT.set((request.path, request.get("account"), admin_name, csrf_input(request) if request.get("token") else ""))
     try:
         yield
     finally:
@@ -156,7 +181,7 @@ def brand_header(name):
     return f'<div class="brand"><span class="brand-mark" aria-hidden="true">✦</span>{escape(name)}</div>'
 
 
-def sidebar(path, account, name):
+def sidebar(path, account, name, csrf):
     def links(entries):
         items = []
         for url, label in entries:
@@ -165,11 +190,22 @@ def sidebar(path, account, name):
             items.append(f'<a href="{url}"{current}>{label}</a>')
         return "".join(items)
 
-    owner_links = f'<div class="menu menu-divider">{links(OWNER_NAVIGATION)}</div>' if account["role"] == "owner" else ""
+    permission = {"/panels": "panels", "/overview": "panels", "/kbzpay": "kbzpay", "/plans": "plans",
+                  "/renewals": "renewals", "/support": "support", "/customers": "customers",
+                  "/message-templates": "templates"}
+    restricted = account["totp_required"] and not account["has_totp"]
+    entries = tuple((url, label) for url, label in NAVIGATION
+                    if not restricted and (url not in permission or allows(account, permission[url])))
+    if not restricted and allows(account, "manual_keys") and not allows(account, "customers"):
+        entries += (("/customers/issue", "Key ထုတ်ပေးရန်"),)
+    entries += (("/security", "လုံခြုံရေး"),)
+    if not restricted:
+        entries += (("/sessions", "ဝင်ထားသော စက်များ"),)
+    owner_links = f'<div class="menu menu-divider">{links(OWNER_NAVIGATION)}</div>' if allows(account, "owner") else ""
     menu = f"""<nav aria-label="စီမံခန့်ခွဲမှု">
-<div class="menu">{links(NAVIGATION)}</div>{owner_links}</nav>
+<div class="menu">{links(entries)}</div>{owner_links}</nav>
 <div class="identity"><p>{escape(account["username"])} · {escape(account["role"].title())}</p>
-<form action="/logout" method="post"><button>ထွက်ရန်</button></form></div>"""
+<form action="/logout" method="post">{csrf}<button>ထွက်ရန်</button></form></div>"""
     return f"""<aside><div class="sidebar">
 <div class="desktop-menu">{brand_header(name)}{menu}</div>
 <details class="mobile-menu"><summary>{escape(name)} · မီနူး</summary>{menu}</details>
@@ -177,11 +213,11 @@ def sidebar(path, account, name):
 
 
 def page(title, body, status=200):
-    path, account, name = ADMIN_CONTEXT.get() or ("", None, DEFAULT_NAMES["admin_name"])
+    path, account, name, csrf = ADMIN_CONTEXT.get() or ("", None, DEFAULT_NAMES["admin_name"], "")
     header = brand_header(name) if account is None else ""
     main = (f'<main{" class=public" if account is None else ""}>{header}'
             f'<header class="page-bar"><h1>{escape(title)}</h1>{THEME_PICKER}</header>{body}</main>')
-    layout = f'<div class="shell">{sidebar(path, account, name)}{main}</div>' if account is not None else main
+    layout = f'<div class="shell">{sidebar(path, account, name, csrf)}{main}</div>' if account is not None else main
     return web.Response(
         text=f"""<!doctype html>
 <html lang="my"><head><meta charset="utf-8">
@@ -190,3 +226,20 @@ def page(title, body, status=200):
 <body>{layout}</body></html>""",
         content_type="text/html", status=status,
     )
+
+def edit_page(title, form, back, message="", status=200):
+    notice = (f'<p class="notice{" error" if status >= 400 else ""}" role="status">{escape(message)}</p>'
+              if message else "")
+    return page(title, f"""<section class="card editor">{notice}
+<div class="actions"><a class="control" href="{back}">မသိမ်းဘဲ ပြန်ရန်</a></div>
+{form}</section>""", status)
+
+
+def record_menu(content):
+    return f'<details class="record-menu"><summary>နောက်ထပ်</summary><div class="menu-content">{content}</div></details>'
+
+
+def remove_confirmation(action, csrf, message):
+    return f"""<details><summary class="danger">ဖယ်ရှားရန်</summary><p>{escape(message)}</p>
+<form method="post" action="{action}">{csrf}
+<button class="danger">ဖယ်ရှားမှု အတည်ပြုရန်</button></form></details>"""

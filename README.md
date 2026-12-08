@@ -47,6 +47,10 @@ sudo systemctl status telegramshop-bot.service telegramshop-admin.service --no-p
 
 Browser မှာ `https://admin.<base-domain>/login` ကို ဖွင့်ပြီး install ချိန်က Owner username နဲ့ password သုံးပါ။ Admin Web App ထဲမှာ လိုအပ်တဲ့ Plan၊ KBZPay အကောင့်နဲ့ Panel တွေကို ထည့်နိုင်ပါတယ်။ Customer က bot ရဲ့ `/start` menu ထဲက **Open Shop** ကိုနှိပ်ပြီး Mini App ဖွင့်နိုင်ပါတယ်။ Telegram ရဲ့ Menu Button သို့မဟုတ် Main Mini App ပါ ထည့်ချင်ရင် `https://mini.<base-domain>/mini` ကို BotFather မှာ ကိုယ်တိုင် register လုပ်ပါ။ [Mini App လမ်းညွှန်](deploy/mini-app.md)
 
+## Admin အကောင့် လုံခြုံရေး
+
+2FA ကို အစမှာ ပိတ်ထားပါသည်။ Owner နှင့် Admin တစ်ဦးစီက လုံခြုံရေး စာမျက်နှာမှ authenticator နှင့် recovery codes သတ်မှတ်နိုင်ပါသည်။ Admin များအတွက် 2FA မဖြစ်မနေ သတ်မှတ်ရန် Owner က ရွေးချယ်နိုင်ပါသည်။ [2FA၊ လုပ်ပိုင်ခွင့်နှင့် SSH ပြန်လည်ရယူနည်း](deploy/account-security.md)
+
 ## Docker Compose
 
 Linux၊ Windows (Docker Desktop Linux containers) နဲ့ macOS မှာ Docker Compose သုံးနိုင်ပါတယ်။ ပထမဆုံး setup၊ database နဲ့ encrypted backup သိမ်းထားပုံ၊ HTTPS နဲ့ VPS အဟောင်းက ဒေတာရွှေ့နည်းကို [Docker Compose လမ်းညွှန်](deploy/compose.md) မှာ ကြည့်ပါ။

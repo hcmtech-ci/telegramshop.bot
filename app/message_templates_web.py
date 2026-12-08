@@ -27,14 +27,20 @@ def selected_key(request):
 
 @routes.get("/message-templates")
 async def index(request):
+    try:
+        saved = await asyncio.to_thread(templates.template_bodies)
+    except (sqlite3.Error, OSError):
+        raise web.HTTPServiceUnavailable(text="Message templates are unavailable. Run the database migration.") from None
     by_group = {}
-    for key, (group, _) in templates.DEFAULTS.items():
-        by_group.setdefault(group, []).append(key)
-    cards = ""
-    for group, keys in by_group.items():
-        links = "".join(f'<li><a href="/message-templates/{key}">{escape(label(key))}</a></li>' for key in keys)
-        cards += f'<section class="card"><h2>{escape(group)}</h2><ul>{links}</ul></section>'
-    return page("Telegram စာတိုပုံစံများ", f'<div class="grid">{cards}</div>')
+    for key, (group, default) in templates.DEFAULTS.items():
+        body = saved.get(key, default)
+        snippet = body[:100].rstrip() + ("…" if len(body) > 100 else "")
+        by_group.setdefault(group, []).append(f"""<li class="template-item"><div class="queue-row">
+<strong>{escape(label(key))}</strong><a class="control" href="/message-templates/{key}">ပြင်ရန်</a></div>
+<p class="template-preview">{escape(snippet)}</p></li>""")
+    cards = "".join(f'<section class="card"><h2>{escape(group)}</h2><ul class="records">{"".join(items)}</ul></section>'
+                    for group, items in by_group.items())
+    return page("Telegram စာတိုပုံစံများ", f'<div class="grid record-grid">{cards}</div>')
 
 
 def editor(request, key, body, revision, audit, error=None, status=200):
@@ -56,7 +62,8 @@ def editor(request, key, body, revision, audit, error=None, status=200):
                      f'({escape(row["actor_role"])})</li>' for row in audit)
     history = f'<details><summary>မကြာသေးမီ ပြောင်းလဲမှုများ</summary><ul>{events}</ul></details>' if events else ""
     return page(label(key), f"""
-<section class="card">
+<section class="card editor">
+<a class="control" href="/message-templates">ပြန်သွားရန်</a>
 {alerts}<p>စာသားသက်သက် ထည့်ပါ။ Bot က စာပုံစံ ထည့်ပေးပါမည်။</p>{field_hint}{locked}
 <form class="fields" action="/message-templates/{key}" method="post">
 {csrf_input(request)}
@@ -65,7 +72,7 @@ def editor(request, key, body, revision, audit, error=None, status=200):
 <div class="actions"><button name="action" value="preview">အစမ်းကြည့်ရန်</button>
 <button class="primary" name="action" value="save">သိမ်းရန်</button></div></form>
 </section>
-<section class="card"><h2>နမူနာတန်ဖိုးဖြင့် အစမ်းကြည့်ရန်</h2>
+<section class="card editor"><h2>နမူနာတန်ဖိုးဖြင့် အစမ်းကြည့်ရန်</h2>
 <div class="message-body">{escape(preview)}</div></section>{history}""", status)
 
 

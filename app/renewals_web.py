@@ -74,8 +74,10 @@ async def index(request):
         raise web.HTTPBadRequest()
     offset = int(offset)
     rows = await asyncio.to_thread(store.renewal_page, offset)
-    items = "".join(f'<li><a href="/renewals/{row["id"]}">#{row["id"]} {escape(title(row))}</a> '
-                    f'· {STATUS[row["status"]]}</li>' for row in rows[:30])
+    items = "".join(f'<li class="queue-row"><div><strong>#{row["id"]} {escape(title(row))}</strong> '
+                    f'<span class="chip">{STATUS[row["status"]]}</span></div>'
+                    f'<a class="control" href="/renewals/{row["id"]}" aria-label="#{row["id"]} တောင်းဆိုချက် ကြည့်ရန်">ကြည့်ရန်</a></li>'
+                    for row in rows[:30])
     previous = f'<a href="/renewals?offset={max(0, offset-30)}">ယခင်</a>' if offset else ""
     older = f'<a href="/renewals?offset={offset+30}">နောက်ထပ်</a>' if len(rows) > 30 else ""
     return page("Key သက်တမ်းတိုးမှု", f'<ul class="records">{items}</ul><nav class="pager">{previous}{older}</nav>' if items else
@@ -96,13 +98,13 @@ def limit_summary(before, target):
 <dt>ကုန်ဆုံးချိန် အသစ်</dt><dd>{service.expiry_display(target["expiry"])}</dd></dl>"""
 
 
-def select_policy(name, label, options):
-    values = "".join(f'<option value="{key}">{escape(text)}</option>' for key, text in options.items())
+def select_policy(name, label, options, selected):
+    values = "".join(f'<option value="{key}"{" selected" if key == selected else ""}>{escape(text)}</option>' for key, text in options.items())
     return f'<label>{label}<select name="{name}" required><option value="">လုပ်ဆောင်ပုံ ရွေးရန်</option>{values}</select></label>'
 
 
 @routes.get(r"/renewals/{renewal_id:[0-9]{1,19}}")
-async def detail(request):
+async def detail(request, selected=None, error="", status=200):
     renewal_id = lookup_id(request.match_info["renewal_id"])
     row = await asyncio.to_thread(store.renewal_row, renewal_id)
     if row is None:
@@ -116,9 +118,10 @@ async def detail(request):
     token = csrf_input(request)
     form = ""
     if row["status"] == "pending":
+        selected = request.query if selected is None else selected
         form = f"""<form class="fields" action="/renewals/{renewal_id}/preview" method="post">{token}
-{select_policy("data_policy", "ဒေတာ", DATA_OPTIONS)}
-{select_policy("time_policy", "သက်တမ်း", TIME_OPTIONS)}
+{select_policy("data_policy", "ဒေတာ", DATA_OPTIONS, selected.get("data_policy"))}
+{select_policy("time_policy", "သက်တမ်း", TIME_OPTIONS, selected.get("time_policy"))}
 <div><button class="primary">သက်တမ်းတိုးမည့် အချက်အလက် ကြည့်ရန်</button></div></form>
 <form action="/renewals/{renewal_id}/decline" method="post">{token}<button>တောင်းဆိုချက် ပယ်ရန်</button></form>"""
     elif row["status"] in ("reserved", "recovery"):
@@ -128,10 +131,12 @@ async def detail(request):
     if row["before_json"]:
         limits = (f'<p>{DATA_OPTIONS[row["data_policy"]]}. {TIME_OPTIONS[row["time_policy"]]}.</p>'
                   + limit_summary(json.loads(row["before_json"]), json.loads(row["target_json"])))
-    return page(f"သက်တမ်းတိုးမှု #{renewal_id}", f"""<section class="card"><h2>{escape(title(row))}</h2>
+    alert = f'<p class="notice error" role="alert">{escape(error)}</p>' if error else ""
+    return page(f"သက်တမ်းတိုးမှု #{renewal_id}", f"""<a class="control" href="/renewals">စာရင်းသို့ ပြန်သွားရန်</a>
+{alert}<section class="card editor"><h2>{escape(title(row))}</h2>
 <p>{STATUS[row["status"]]} · Telegram ဖောက်သည် {row["user_id"]}</p>
 <p>ပလန် {service.data_display(row["purchased_bytes"])} · {row["duration_days"]} ရက် · {row["price_mmk"]:,} MMK</p>
-{limits}{form}</section><h2>လုပ်ဆောင်မှု မှတ်တမ်း</h2><ol>{history}</ol>""")
+{limits}{form}</section><h2>လုပ်ဆောင်မှု မှတ်တမ်း</h2><ol>{history}</ol>""", status)
 
 
 @routes.post(r"/renewals/{renewal_id:[0-9]{1,19}}/{action:preview|approve|recover|decline}")
@@ -160,7 +165,7 @@ async def review(request):
 <form action="/renewals/{renewal_id}/approve" method="post">{csrf_input(request)}
 <input type="hidden" name="preview" value="{signed}">
 <button class="primary">အတည်ပြုပြီး ပိုက်ဆံအိတ်မှ ဖြတ်ရန်</button></form>
-<p><a href="/renewals/{renewal_id}">လုပ်ဆောင်ပုံ ပြောင်းရန်</a></p></section>""")
+<p><a class="control" href="/renewals/{renewal_id}?data_policy={data_policy}&amp;time_policy={time_policy}">လုပ်ဆောင်ပုံ ပြောင်းရန်</a></p></section>""")
         if action == "approve":
             before, data_policy, time_policy = check_preview(request, row, form.get("preview", ""))
             await service.approve(row, before, data_policy, time_policy, lambda: active_actor(request))
@@ -171,8 +176,12 @@ async def review(request):
             if not await asyncio.to_thread(store.decline, renewal_id, actor):
                 raise store.RenewalError("Only requests awaiting review can be declined.")
     except store.RenewalError as error:
+        if action == "preview":
+            return await detail(request, form, str(error), 409)
         return back_page(row, str(error), 409)
     except service.REMOTE_ERRORS:
+        if action == "preview":
+            return await detail(request, form, "မူလ Key ကို မစစ်ဆေးနိုင်ပါ။ Panel ကို စစ်ပြီး ပြန်ကြိုးစားပါ။", 502)
         return back_page(row, "The original client could not be verified. Check the panel and review the request.", 502)
     except sqlite3.Error:
         return back_page(row, "The renewal record could not be updated. Review its status before retrying.", 503)

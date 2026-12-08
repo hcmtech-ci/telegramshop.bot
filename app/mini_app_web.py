@@ -15,6 +15,9 @@ from app.database import customer_shop as shop, mini_app as store, renewals
 from app.database.admin_accounts import telegram_admin
 from app.database.branding import display_names
 from app.services.mini_app_auth import telegram_customer
+from app.services import key_usage
+from app.services.permissions import allows
+from app.panels_web import PANEL_REQUESTS
 from app.services.shop_order_notice import notify_order, order_payment
 from app.support_web import SUPPORT_BOT
 
@@ -65,9 +68,9 @@ async def handle_customer(request, handler):
 
 
 def customer_state(user_id):
-    is_admin = telegram_admin(user_id) is not None
-    user, blocked = store.access_state(user_id, is_admin)
-    return user, blocked, is_admin
+    actor = telegram_admin(user_id)
+    user, blocked = store.access_state(user_id, allows(actor, "admin"))
+    return user, blocked, allows(actor, "keys")
 
 
 async def customer(request):
@@ -130,8 +133,19 @@ async def section(request):
     if not re.fullmatch(r"[0-9]{1,9}", offset):
         raise CustomerError(400, "invalid")
     offset = int(offset)
-    items, more = await asyncio.to_thread(store.section_data, request.match_info["section"],
-                                          user_id, user["name"] if user else None, offset)
+    section_name = request.match_info["section"]
+    items, more = await asyncio.to_thread(store.section_data, section_name, user_id,
+                                          user["name"] if user else None, offset)
+    if section_name == "keys":
+        async def read_usage(item):
+            async def fetch():
+                async with request.app[PANEL_REQUESTS]:
+                    return await key_usage.current(user_id, item["kind"], int(item["id"]))
+            try:
+                item["usage"] = await asyncio.wait_for(fetch(), timeout=10)
+            except asyncio.TimeoutError:
+                item["usage"] = None
+        await asyncio.gather(*(read_usage(item) for item in items))
     return web.json_response({"items": items, "next": offset + store.PAGE if more else None})
 
 

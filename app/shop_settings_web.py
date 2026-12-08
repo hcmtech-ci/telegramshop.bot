@@ -5,12 +5,13 @@ from decimal import Decimal
 from html import escape
 from io import BytesIO
 import re
+import sqlite3
 
 from aiohttp import web
 from PIL import Image
 
 from app.admin_forms import active_actor, csrf_input, input_field, read_simple_form, text_value, verify_csrf
-from app.admin_layout import page
+from app.admin_layout import edit_page, page, record_menu, remove_confirmation
 from app.database import shop_settings as store
 from app.database.customer_shop import validate_validity
 
@@ -29,7 +30,7 @@ def textarea(row, key, label, limit, attributes=""):
 
 
 def edit_form(request, kind, row):
-    suffix = f'/{row["id"]}' if row else ""
+    suffix = f'/{row["id"]}' if row.get("id") else ""
     label = "အကောင့်အမည်" if kind == "kbzpay" else "ပလန်အမည်"
     fields = input_field(row, "name", label, 'required maxlength="100"')
     if kind == "kbzpay":
@@ -39,18 +40,19 @@ def edit_form(request, kind, row):
         fields += ('<label>QR ပုံ (ထည့်လိုပါက)<input type="file" name="qr" '
                    'accept="image/png,image/jpeg"></label>')
         if row.get("has_qr"):
-            fields += ('<label class="check"><input type="checkbox" name="remove_qr" value="1"> '
+            checked = " checked" if row.get("remove_qr") else ""
+            fields += (f'<label class="check"><input type="checkbox" name="remove_qr" value="1"{checked}> '
                        'လက်ရှိ QR ပုံ ဖယ်ရန်</label>')
     else:
         fields += input_field(row, "quota_gb", "ဒေတာပမာဏ (GB)", 'required inputmode="decimal" maxlength="12"')
-        fields += input_field(row, "validity_days", "သက်တမ်း (ရက်)", 'required type="number" min="1"')
-        fields += input_field(row, "price_mmk", "ဈေးနှုန်း (MMK)", 'required type="number" min="0"')
-        fields += input_field(row, "device_limit", "စက် အရေအတွက် ကန့်သတ်ချက်", 'required type="number" min="1"')
+        fields += input_field(row, "validity_days", "သက်တမ်း (ရက်)", 'required inputmode="numeric" pattern="[0-9]+"')
+        fields += input_field(row, "price_mmk", "ဈေးနှုန်း (MMK)", 'required inputmode="numeric" pattern="[0-9]+"')
+        fields += input_field(row, "device_limit", "စက် အရေအတွက် ကန့်သတ်ချက်", 'required inputmode="numeric" pattern="[0-9]+"')
         fields += textarea(row, "description", "ဖော်ပြချက် (ထည့်လိုပါက)", 1000)
     encoding = ' enctype="multipart/form-data"' if kind == "kbzpay" else ""
     return f"""<form class="fields" method="post" action="/{kind}{suffix}"{encoding}>
 {csrf_input(request)}{fields}
-<div><button class="primary">{"ပြောင်းလဲမှု သိမ်းရန်" if row else "ထည့်ရန်"}</button></div></form>"""
+<div><button class="primary">{"ပြောင်းလဲမှု သိမ်းရန်" if suffix else "ထည့်ရန်"}</button></div></form>"""
 
 
 def entry_card(request, kind, row):
@@ -58,30 +60,44 @@ def entry_card(request, kind, row):
     status = "ဖွင့်ထားသည်" if row["active"] else "ပိတ်ထားသည်"
     action = "disable" if row["active"] else "enable"
     token = csrf_input(request)
-    qr = (f'<img class="qr" src="/kbzpay/{item_id}/qr" alt="Payment QR code">'
-          if kind == "kbzpay" and row.get("has_qr") else "")
-    return f"""<article class="card"><h3>{escape(row["name"])}</h3>
-<p>{status}</p>{qr}
-{edit_form(request, kind, row)}
-<div class="actions">
-<form method="post" action="/{kind}/{item_id}/{action}">{token}<button>{"ပိတ်ရန်" if row["active"] else "ဖွင့်ရန်"}</button></form>
-<details><summary>ဖယ်ရှားရန်</summary>
-<form method="post" action="/{kind}/{item_id}/remove">{token}
-<button class="danger">ဖယ်ရှားမှု အတည်ပြုရန်</button></form></details>
-</div></article>"""
+    if kind == "kbzpay":
+        qr = f'<a href="/kbzpay/{item_id}/qr">QR ပုံ ကြည့်ရန်</a>' if row.get("has_qr") else ""
+        summary = f'<p>{escape(row["account_number"])}</p><p class="message-body record-description">{escape(row["instructions"])}</p>{qr}'
+    else:
+        summary = (f'<p>{row["price_mmk"]:,} MMK · {escape(str(row["quota_gb"]))} GB'
+                   f' · {row["validity_days"]} ရက် · စက် {row["device_limit"]} လုံး</p>')
+    toggle = (f'<form method="post" action="/{kind}/{item_id}/{action}">{token}'
+              f'<button>{"ပိတ်ရန်" if row["active"] else "ဖွင့်ရန်"}</button></form>')
+    menu = record_menu(toggle + remove_confirmation(
+        f"/{kind}/{item_id}/remove", token, "ဤစာရင်းကို ဖယ်ရှားမည်။ အတည်ပြုပါ။"))
+    return f"""<article class="card record-card"><h2>{escape(row["name"])}</h2>
+<p><span class="chip{'' if row["active"] else ' off'}">{status}</span></p>{summary}
+<div class="actions"><a class="control" href="/{kind}?edit={item_id}">ပြင်ရန်</a>{menu}</div></article>"""
+
+
+def editor(request, kind, row, message="", status=200):
+    item = SETTINGS[kind][2]
+    action = "ပြင်ရန်" if row.get("id") else "ထည့်ရန်"
+    return edit_page(f"{item} {action}", edit_form(request, kind, row), f"/{kind}", message, status)
 
 
 @routes.get(r"/{kind:kbzpay|plans}")
 async def index(request):
     kind = request.match_info["kind"]
     title, entity, item = SETTINGS[kind]
+    selection = request.query.get("edit")
+    if selection == "new":
+        return editor(request, kind, {})
     rows = await asyncio.to_thread(store.entries, entity)
+    if selection is not None:
+        selected = next((row for row in rows if str(row["id"]) == selection), None)
+        if selected is None:
+            raise web.HTTPNotFound()
+        return editor(request, kind, dict(selected))
     cards = "".join(entry_card(request, kind, dict(row)) for row in rows)
-    empty = f"<p>{item} မထည့်ရသေးပါ။</p>" if not rows else ""
-    return page(title, f"""<p>ဖွင့်ထားသော စာရင်းများကို ဖောက်သည် bot တွင် ပြပေးပါသည်။ ပြောင်းလဲမှုများသည် ဝယ်ယူမှုနှင့် ငွေဖြည့်မှုအသစ်များတွင် သက်ရောက်ပါသည်။</p>
-{empty}
-<section class="card"><h2>{item} ထည့်ရန်</h2>{edit_form(request, kind, {})}</section>
-<section aria-label="Saved settings" class="grid">{cards}</section>""")
+    return page(title, f"""<div class="actions record-bar">
+<a class="control primary" href="/{kind}?edit=new">+ ထည့်ရန်</a></div>
+<section class="grid record-grid">{cards or f"<p>{item} မထည့်ရသေးပါ။</p>"}</section>""")
 
 
 async def bounded_field(part, limit):
@@ -182,8 +198,22 @@ async def save(request):
             values = plan_values(form)
         actor = await active_actor(request)
         result = await asyncio.to_thread(store.save, entity, item_id, values, actor, qr, remove)
-    except ValueError as error:
-        return page(title, f'<p>{escape(str(error))}</p><p><a href="/{kind}">ဆက်တင်များသို့ ပြန်ရန်</a></p>', 400)
+    except (ValueError, sqlite3.IntegrityError) as error:
+        if isinstance(error, sqlite3.IntegrityError) and not str(error).startswith("CHECK constraint failed:"):
+            raise
+        submitted = {key: form.get(key, "") for key in store.COLUMNS[entity]}
+        if item_id is not None:
+            rows = await asyncio.to_thread(store.entries, entity)
+            saved = next((row for row in rows if row["id"] == item_id), None)
+            if saved is None:
+                raise web.HTTPNotFound()
+            submitted.update(dict(saved) | submitted)
+        message = ("ပလန်၏ ဒေတာ၊ သက်တမ်း၊ ဈေးနှုန်းနှင့် စက်အရေအတွက်ကို စစ်ဆေးပါ။"
+                   if isinstance(error, sqlite3.IntegrityError) else str(error))
+        if kind == "kbzpay" and form.get("qr"):
+            message += " QR ပုံကို ပြန်ရွေးပါ။"
+        submitted["remove_qr"] = form.get("remove_qr") == "1"
+        return editor(request, kind, submitted, message, 400)
     if not result:
         raise web.HTTPNotFound()
     raise web.HTTPSeeOther(f"/{kind}")

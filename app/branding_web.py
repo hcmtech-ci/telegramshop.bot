@@ -6,8 +6,8 @@ import sqlite3
 
 from aiohttp import web
 
-from app.admin_forms import active_actor, csrf_input, read_simple_form, require_owner, verify_csrf
-from app.admin_layout import page
+from app.admin_forms import active_actor, csrf_input, input_field, read_simple_form, require_owner, verify_csrf
+from app.admin_layout import edit_page, page
 from app.database import branding
 
 
@@ -19,27 +19,30 @@ LABELS = {
 }
 
 
-async def editor(request, message="", status=200):
-    try:
-        names = await asyncio.to_thread(branding.read_names)
-    except (OSError, sqlite3.Error):
-        raise web.HTTPServiceUnavailable(text="Branding settings are unavailable.") from None
-    token = csrf_input(request)
-    forms = "".join(f"""
-<section class="card"><form class="fields" action="/branding" method="post">
-{token}<input type="hidden" name="field" value="{field}">
-<label>{label}<input name="name" value="{escape(names[field])}" maxlength="{branding.MAX_NAME_LENGTH}" required></label>
-<div><button class="primary">သိမ်းရန်</button></div>
-</form></section>""" for field, label in LABELS.items())
-    notice = f'<p class="notice{" error" if status >= 400 else ""}" role="status">{escape(message)}</p>' if message else ""
-    return page("အမှတ်တံဆိပ် ဆက်တင်များ", notice + forms, status)
+def editor(request, field, value, message="", status=200):
+    name_field = input_field({"name": value}, "name", LABELS[field], f'maxlength="{branding.MAX_NAME_LENGTH}" required')
+    form = f"""<form class="fields" action="/branding" method="post">
+{csrf_input(request)}<input type="hidden" name="field" value="{field}">{name_field}
+<div><button class="primary">သိမ်းရန်</button></div></form>"""
+    return edit_page("အမှတ်တံဆိပ် အမည် ပြင်ရန်", form, "/branding", message, status)
 
 
 @routes.get("/branding")
 async def view(request):
     require_owner(request["account"])
-    message = "အမည်ကို သိမ်းဆည်းပြီးပါပြီ။" if request.query.get("saved") == "1" else ""
-    return await editor(request, message)
+    try:
+        names = await asyncio.to_thread(branding.read_names)
+    except (OSError, sqlite3.Error):
+        raise web.HTTPServiceUnavailable(text="Branding settings are unavailable.") from None
+    selected = request.query.get("edit")
+    if selected is not None:
+        if selected not in LABELS:
+            raise web.HTTPNotFound()
+        return editor(request, selected, names[selected])
+    cards = "".join(f"""<article class="card record-card"><h2>{label}</h2><p>{escape(names[field])}</p>
+<div><a class="control" href="/branding?edit={field}">ပြင်ရန်</a></div></article>""" for field, label in LABELS.items())
+    notice = '<p class="notice" role="status">အမည်ကို သိမ်းဆည်းပြီးပါပြီ။</p>' if request.query.get("saved") == "1" else ""
+    return page("အမှတ်တံဆိပ် ဆက်တင်များ", f'{notice}<section class="grid record-grid">{cards}</section>')
 
 
 @routes.post("/branding")
@@ -54,7 +57,7 @@ async def save(request):
     try:
         await asyncio.to_thread(branding.save_name, field, form.get("name", ""))
     except ValueError:
-        return await editor(request, "စာကြောင်းတစ်ကြောင်းတည်းဖြင့် အက္ခရာ ၁ မှ ၈၀ အတွင်း ထည့်ပါ။", 400)
+        return editor(request, field, form.get("name", ""), "စာကြောင်းတစ်ကြောင်းတည်းဖြင့် အက္ခရာ ၁ မှ ၈၀ အတွင်း ထည့်ပါ။", 400)
     except (OSError, sqlite3.Error):
         raise web.HTTPServiceUnavailable(text="Branding settings are unavailable.") from None
     raise web.HTTPSeeOther("/branding?saved=1")

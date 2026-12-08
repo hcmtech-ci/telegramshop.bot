@@ -263,9 +263,16 @@ function keyLink(label, value) {
 
 function keyCard(key) {
   const node = card(`${key.plan || "Key"} · #${key.id}`);
+  const usage = key.usage;
+  const unavailable = "မရရှိပါ";
+  const unlimited = "အကန့်အသတ်မရှိ";
+  const expiry = usage?.expiry_state === "expired" ? usage.expiry + " · သက်တမ်းကုန်ပြီ"
+    : usage?.expiry || (usage?.expiry_state === "first_use" ? "ပထမဆုံးအသုံးပြုချိန်မှ စမည်"
+      : usage?.expiry_state === "unlimited" ? unlimited : unavailable);
+  const days = usage?.days != null ? usage.days + " ရက်" : expiry;
   node.append(element("p", key.enabled ? "အသုံးပြုနိုင်သည်" : "ပိတ်ထားသည်", "muted"),
-    lockedDetails(key, key.renewal_quota ? "နောက်ဆုံးသက်တမ်းတိုးချိန် ကျန်ဒေတာ" : "ပလန်ဒေတာ",
-      key.renewal_quota || key.data_quota),
+    lockedDetails({...key, expiry_date: expiry}, "ဒေတာကန့်သတ်ချက်", usage ? usage.quota ?? unlimited : unavailable),
+    fields([["ကျန်ဒေတာ", usage ? usage.remaining ?? unlimited : unavailable], ["ကျန်ရက်", days]]),
     keyLink("Subscription Link", key.subscription),
     keyLink("Config Key", key.config_uri));
   node.append(action("သက်တမ်းတိုးမည်", () => {
