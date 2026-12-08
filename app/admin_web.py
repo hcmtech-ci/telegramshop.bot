@@ -272,7 +272,10 @@ def main():
             app = create_app(os.getenv("ADMIN_WEB_ORIGIN", ""))
             auth.initialize()
             os.environ.pop("OWNER_PASSWORD", None)
-            web.run_app(app, host="127.0.0.1", port=8080, access_log=None)
+            host = os.getenv("ADMIN_WEB_BIND_HOST", "127.0.0.1")
+            if host not in ("127.0.0.1", "0.0.0.0"):
+                raise ValueError("ADMIN_WEB_BIND_HOST must be 127.0.0.1 or 0.0.0.0.")
+            web.run_app(app, host=host, port=8080, access_log=None)
     except ValueError as error:
         raise SystemExit(str(error)) from None
 
