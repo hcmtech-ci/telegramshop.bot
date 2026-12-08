@@ -17,6 +17,8 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from app.config.settings import TOKEN, DB_PATH, FERNET_KEY
 from app.config.mini_app import mini_app_config
 from app.database import customer_shop as shop
+from app.database.branding import defaults as seed_branding, display_names
+from app.database.provisioning import reserve_client
 from app.database import renewals as renewal_store
 from app.database import support as support_store
 from app.database.admin_accounts import separate_admin_path, telegram_admin, telegram_admin_ids
@@ -131,6 +133,7 @@ def init_db():
         renewal_store.migrate_renewals(c)
         support_store.migrate_support(c)
         migrate_templates(c)
+        seed_branding(c)
 
 RECENT_CUSTOMER_MESSAGES=defaultdict(deque)
 LAST_GATE_NOTICE={}
@@ -249,8 +252,19 @@ async def provision(p, iid, uid, plan, months, devices, ref, is_free=False, dura
         inbound=next((i for i in ins if int(i.get('id',-1))==int(iid)),None)
         if not inbound: raise BotDisplayError("error_inbound_missing")
         tag = f'ORDER-{ref}' if quota_bytes is not None else f'{plan.upper()}-{ref}'
+        old_email, old_id = api.legacy_client_identity(int(iid), uid, tag)
+        legacy = (old_email, str(old_id)) if any(
+            row.get("email") == old_email and row.get("subId") == old_id.hex[:16]
+            for row in api.inbound_clients(inbound)
+        ) else None
+        occupied = {row["email"] for item in ins for row in api.inbound_clients(item)
+                    if isinstance(row.get("email"), str)}
+        reference = f'{"free" if is_free else "order"}.{ref}'
+        email, client_uuid = await asyncio.to_thread(
+            reserve_client, int(p["id"]), int(iid), uid, reference, occupied, legacy)
         result = await api.add_client(inbound, uid, months or 0, devices, tag,
-                                      duration_days=duration_days, quota_bytes=quota_bytes)
+                                      duration_days=duration_days, quota_bytes=quota_bytes,
+                                      email=email, client_uuid=client_uuid)
     result['expiry_text']=datetime.fromtimestamp(result['expiry_ms']/1000,timezone.utc).strftime('%Y-%m-%d %H:%M')
     result['panel_name']=p['name']; result['plan']=plan; result['months']=months; result['days']=duration_days; result['devices']=devices; result['is_free']=is_free
     return result
@@ -302,7 +316,9 @@ async def start(m, command: CommandObject, state: FSMContext):
             await state.clear()
             await m.answer(message("mini_support_chat"))
         menu = InlineKeyboardMarkup(inline_keyboard=extras + menu.inline_keyboard)
-    welcome = message("welcome", customer_name=m.from_user.first_name or message("customer_generic"),
+    names = await asyncio.to_thread(display_names)
+    welcome = message("welcome", shop_name=names["shop_name"],
+                      customer_name=m.from_user.first_name or message("customer_generic"),
                       balance=money(balance(m.from_user.id)))
     await m.answer(welcome,parse_mode='HTML',reply_markup=menu)
 @dp.message(Command('id'))

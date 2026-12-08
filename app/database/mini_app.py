@@ -87,6 +87,7 @@ def key_details(user_id, key, name):
         "data_quota": f"{quota} GB" if quota is not None else "အကန့်အသတ်မရှိ",
         "renewal_quota": receipt["data_quota"] if receipt else None, "expiry_date": expiry,
         "enabled": bool(row["key_enabled"]), "subscription": info.get("subscription_url"),
+        "config_uri": info.get("uri"),
     }
 
 

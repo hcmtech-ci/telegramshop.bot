@@ -1,79 +1,92 @@
-# Install Telegram Shop on Ubuntu or Debian
+# Install Telegram Shop on a VPS
 
-Run the wizard from a trusted checkout in a private interactive terminal on an Ubuntu or Debian VPS with systemd and Python 3.10 or newer.
+Use a trusted project checkout and a private interactive terminal on an Ubuntu or Debian VPS with systemd and Python 3.10 or newer. Run the commands from the project root.
 
-## Set up DNS and ports
+## Before you start
 
-Choose one base domain, for example `example.com`. Publish the following public DNS records before running the wizard.
+For a base domain such as `example.com`, publish these public DNS records:
 
 | Hostname | A record | AAAA record |
 | --- | --- | --- |
 | `admin.example.com` | VPS public IPv4 | VPS public IPv6, if reachable |
 | `mini.example.com` | VPS public IPv4 | VPS public IPv6, if reachable |
 
-Use direct DNS records rather than a proxy or CDN during validation. Every published address must reach this VPS. Remove stale AAAA records. Allow inbound TCP **80** and **443** through the provider firewall and the VPS firewall. Keep TCP 8080 private. Free any existing listeners on 80 and 443 for a fresh install. The installer accepts its managed Nginx listeners on a rerun.
+Use direct DNS records with proxying disabled. Every published address must reach this VPS. Remove stale AAAA records and wait for DNS changes to propagate. Allow inbound TCP **80** and **443** at both the provider firewall and the VPS firewall. If UFW is already active, the VPS rules can be added with `sudo ufw allow 80/tcp` and `sudo ufw allow 443/tcp`. Keep TCP **8080** private. Free ports 80 and 443 on fresh installations. The wizard accepts the Nginx listeners it already manages.
+
+Have a Let’s Encrypt contact email, the bot token and public username, and the Owner username and numeric Telegram ID ready. The recovery Owner password accepts 6–128 characters.
+
+## Fresh installation
 
 ```sh
 sudo bash install.sh
 ```
 
-1. Enter the base domain and confirm the two derived hostnames. Confirm TCP 80 for HTTP-01 and enter a Let’s Encrypt contact email.
-2. The wizard checks local port listeners and compares public A and AAAA answers from a public resolver against the VPS addresses. It stops with the failing check if either hostname or port is unsuitable.
-3. Nginx serves HTTP-01 challenge files on port 80. Certbot obtains one Let’s Encrypt certificate covering both hostnames. The installer verifies a trusted TLS connection to each hostname before reporting success. Once HTTPS is configured, Nginx redirects other HTTP requests to port 443. The Mini App hostname serves only `/mini` and its subpaths. Both apps use the existing backend on `127.0.0.1:8080`. [Certbot webroot and renewal documentation](https://eff-certbot.readthedocs.io/en/stable/using.html)
-4. Choose a fresh installation or restore preparation. Enter the bot token, public bot username without `@`, Owner username, password and confirmation, and numeric Telegram ID. The wizard stores the public origin settings, installs an unprivileged virtual environment, runs migrations on blank databases, and seeds only the Owner. Plans, payment accounts, panels, and customer records start empty.
+1. Choose **1 · Fresh Install**. Enter the base domain, contact email, bot settings, and Owner credentials. The wizard hides the token and password. It retries an invalid field twice and restarts the wizard on the third invalid entry. Ctrl+C or end of input exits.
+2. Confirm the summary showing the installation mode, both hostnames, and the required ports. Package installation and system changes begin after confirmation. The wizard installs missing system packages and Python dependencies, sets up the service account and two systemd units, migrates blank databases, and seeds the Owner. Plans, payment accounts, panels, and customer records start empty.
+3. Stop any old bot instance using the same token before answering **yes** to start services. If you choose to start them later, run:
 
-- **Fresh installation** generates two independent Fernet-format keys. Securely transfer `FERNET_KEY` and `BACKUP_ENCRYPTION_KEY` from the protected `.env` into off-VPS recovery storage. The wizard does not print their values.
-- **Prepare for restore** requires both original keys and uses them as entered. This mode pauses the backup scheduler. Prepare a recovery Owner username and Telegram ID that do not conflict with an archived Admin account. The local recovery Owner login survives the restore.
+   ```sh
+   sudo systemctl enable --now telegramshop-admin.service telegramshop-bot.service
+   sudo systemctl status telegramshop-admin.service telegramshop-bot.service
+   ```
 
-Installed code and the virtual environment live under `/opt/telegramshop.bot`. Database and backup storage are separated under `/var/lib/telegramshop`. Runtime secrets go in `/opt/telegramshop.bot/.env`, owned by the app account with mode `0600`. The Owner password is hashed during installation without writing the plaintext into that file. The installer registers `telegramshop-bot.service` and `telegramshop-admin.service`. The scheduler runs inside the Admin Web App process. Neither service is started by the installer.
+4. Open the Admin login at `https://admin.<base-domain>/login`. Press **Start** in the Telegram bot from the Owner account once so Telegram can deliver private backups and alerts. The bot’s **Open Shop** button uses `https://mini.<base-domain>/mini`. To add a menu button or Main Mini App, register that URL manually in BotFather. See the [Mini App guide](mini-app.md).
+5. Use a secure transfer or password vault to save the `FERNET_KEY` and `BACKUP_ENCRYPTION_KEY` values from `/opt/telegramshop.bot/.env` off the VPS. Keep them available for recovery. Avoid pasting them into chats, tickets, or shell commands.
 
-## Certificate renewal and reruns
+Code and the virtual environment live under `/opt/telegramshop.bot`. Databases and encrypted backups live under `/var/lib/telegramshop/database` and `/var/lib/telegramshop/backups`. Runtime secrets are in the app account’s mode-0600 `.env`. The Owner password is passed to setup through stdin and stored as a hash in the Admin database.
 
-The installer enables `certbot.timer`. Certbot reuses the port 80 webroot and reloads Nginx after successful renewal. Keep both public DNS records and the challenge route in place. Inspect renewal with `systemctl status certbot.timer` and `journalctl -u certbot.service`. [Certbot renewal documentation](https://eff-certbot.readthedocs.io/en/stable/using.html#renewing-certificates)
+## HTTPS and renewal
 
-After a certificate failure, correct DNS or firewall access and rerun with the same base domain. The wizard reuses matching Nginx configuration and an existing valid certificate. It leaves other Nginx site files and certificate lineages alone. A rerun after successful installation verifies HTTPS and the renewal timer without rerunning app setup or migrations.
+Nginx serves the HTTP-01 challenge on TCP 80 and redirects other requests to TCP 443 once HTTPS is configured. Certbot obtains one Let’s Encrypt certificate covering both names. Both hosts proxy to the loopback app on port 8080. The Mini App host serves `/mini` and its subpaths only.
 
-If installation stopped after writing the protected `.env` but before creating any database files, rerun with the same base domain and enter the Owner password again. The installer reuses the saved configuration and keys, repairs source-directory access for `shopbot`, and checks module discovery as that account before migration. If the database directory already contains files, provisioning stopped before a complete `.env` was saved, or the existing layout does not match, retain the partial installation and back up its data before repairing it.
-
-For an existing manually managed proxy, integrate the templates and public origin settings into that deployment after taking a backup. The templates use `__DOMAIN__` and `__SHOP_DOMAIN__` for the two hosts and `__CERT_NAME__` for the certificate lineage under `/etc/letsencrypt/live/`. Preserve the request Origin header, the Admin restore upload limit, and the restriction to Mini App routes on the customer host. Keep authorization headers, cookies, and request bodies out of proxy logs. [Nginx proxy directives](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
-
-## Start a fresh installation
-
-The old bot instance must be stopped before polling with its token on a new VPS. Start the new bot first:
+The wizard checks trusted TLS for both hostnames from the VPS and checks the Admin login and Mini App pages when the web service is running. Systemd status reflects the local processes. Check public access and bot operation from another network and Telegram. Certbot’s timer renews the certificate using the same webroot and reloads Nginx after renewal.
 
 ```sh
-sudo systemctl enable --now telegramshop-bot.service
+sudo systemctl status certbot.timer
+sudo journalctl -u certbot.service
 ```
 
-Open the bot in Telegram from the Owner's account and press **Start** once. Telegram requires this initial conversation before the bot can send the Owner private backup files or alerts. Then start the Admin Web App and open `https://admin.<base-domain>/login`.
+Keep public DNS and TCP 80/443 in place for renewal. For manual proxy deployments, use the [Admin Nginx template](admin-nginx.conf.template), [Mini App Nginx template](mini-app-nginx.conf.template), and [ACME template](acme-nginx.conf.template). Preserve the Origin header, Admin restore upload limit, and customer route restriction. Keep authorization headers, cookies, and request bodies out of proxy logs.
+
+## Resume setup or verify an existing installation
 
 ```sh
-sudo systemctl enable --now telegramshop-admin.service
+sudo bash install.sh
 ```
 
-To add a Telegram menu button or Main Mini App, register `https://mini.<base-domain>/mini` in BotFather. The installer cannot make that Telegram configuration change. The bot's **Open Shop** button already uses this URL. See the [Mini App guide](mini-app.md).
+Choose **3 · Resume Setup** when offered. A recognized partial install reuses the domain, bot settings, keys, and saved contact email. Enter the Owner password again if database setup did not complete. A recognized completed install goes straight to confirmation and verifies HTTPS and service status without replacing the code or databases. Use the separate deployment procedure for code updates.
 
-## Reset an existing Owner password
+If a stage fails, the wizard prints the stage, its root-only log path under `/var/log/telegramshop-install.*.log`, and a retry instruction. Read the exact reported log with `sudo less /var/log/telegramshop-install.<suffix>.log`. If Certbot reports a timeout or authorization error, verify both DNS names from outside the VPS, disable DNS proxying, remove unreachable AAAA records, and check TCP 80 ingress in both firewalls. Open TCP 443 for HTTPS. After correcting the problem, run the same installer command. Matching Nginx configuration and valid certificates are reused.
 
-Run this command in a private terminal on an updated installation. Enter the new Owner password twice at the hidden prompts. The reset revokes existing Owner sessions. Usernames, Telegram IDs, and Admin accounts retain their existing settings.
+If there is an unexpected existing path, a changed proxy or service configuration, or databases without a recognized setup checkpoint, stop. Preserve the protected `.env`, both database files and any SQLite sidecars, the backup directory, and installation markers. For a cold snapshot, stop the corresponding app services before copying the database directory as a whole. Inspect the log and use the [backup and recovery guide](backups-and-restore.md). For a failed blank installation whose state cannot be established, prepare a clean VPS while retaining the partial installation for diagnosis. Avoid deleting databases or creating completion markers by hand.
+
+## Prepare a replacement VPS for backup restore
 
 ```sh
-sudo -u shopbot -- sh -c 'cd /opt/telegramshop.bot && exec .venv/bin/python -B -m app.services.admin_auth reset-owner-password'
+sudo bash install.sh
 ```
 
-## Restore onto a replacement VPS
-
-The recovery Owner password accepts 6–128 characters. Existing Admin accounts still require at least 15 characters when their passwords are set.
-
-1. Stop the old bot instance before using the same token on the new VPS. If moving the Telegram backup slot catalog as well, stop the old Admin Web App before transferring that catalog and its encrypted files.
-2. After installing with mode 2 and configuring HTTPS, start only the Admin Web App with `sudo systemctl start telegramshop-admin.service`. Sign in with the recovery Owner credentials and stage the encrypted archive from **Restore app data**.
-3. Follow the [backup and recovery guide](backups-and-restore.md). Stop the Admin Web App and make sure the customer bot is stopped. Apply the staged restore using the app account:
+1. Choose **2 · Prepare for Backup Restore** and enter the original `FERNET_KEY` and `BACKUP_ENCRYPTION_KEY` from secure storage. Use a recovery Owner username and Telegram ID that do not conflict with an archived Admin account. Stop the old bot before using the token on the replacement VPS.
+2. The wizard starts only the Admin Web App for recovery. The bot stays stopped and backup scheduling remains disabled. Sign in at `https://admin.<base-domain>/login` with the recovery Owner and stage the archive in **Restore app data**.
+3. Follow the [backup and recovery guide](backups-and-restore.md) and apply the staged restore with both services stopped:
 
    ```sh
    sudo systemctl stop telegramshop-admin.service telegramshop-bot.service
    sudo -u shopbot -- sh -c 'cd /opt/telegramshop.bot && exec .venv/bin/python -B -m scripts.restore_backup'
    ```
 
-4. After restore succeeds, change `BACKUP_SCHEDULER_ENABLED=0` to `1` in the private `.env`, preserving its ownership and mode. Enable and start both services. Sign in with the local recovery Owner credentials. The archive recovery key may differ from the key now configured for new backups if you used an earlier key before rotation.
+4. After restore succeeds, privately set `BACKUP_SCHEDULER_ENABLED=1` in `/opt/telegramshop.bot/.env`, preserving ownership and mode 0600. Enable and start both services:
 
-Monitoring agents remain a separate installation on the panel VPSs. See the [host monitoring guide](host-monitoring.md) if you choose to deploy them.
+   ```sh
+   sudo systemctl enable --now telegramshop-admin.service telegramshop-bot.service
+   ```
+
+Use the local recovery Owner credentials after restore. The archive key can differ from the configured backup key if an older archive predates key rotation. Monitoring agents remain a separate [panel VPS installation](host-monitoring.md).
+
+## Reset an existing Owner password
+
+Run the reset in a private terminal. It asks for the new password twice and revokes existing Owner sessions.
+
+```sh
+sudo -u shopbot -- sh -c 'cd /opt/telegramshop.bot && exec .venv/bin/python -B -m app.services.admin_auth reset-owner-password'
+```

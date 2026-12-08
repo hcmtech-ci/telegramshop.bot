@@ -14,6 +14,26 @@ const refreshButton = document.querySelector("#refresh");
 const walletTopUp = document.querySelector("#wallet-topup");
 const historyOptions = document.querySelector("#history-options");
 const loading = document.querySelector("#loading");
+const shopName = document.querySelector("#shop-name");
+const theme = document.querySelector("#theme");
+const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+
+function applyTheme() {
+  document.documentElement.dataset.theme = theme.value === "auto"
+    ? (telegram?.colorScheme || (systemTheme.matches ? "dark" : "light"))
+    : theme.value;
+}
+try {
+  const stored = localStorage.getItem("telegramshop.mini.theme");
+  if (stored === "dark" || stored === "light") theme.value = stored;
+} catch { /* The Telegram WebView may restrict storage. */ }
+applyTheme();
+theme.addEventListener("change", () => {
+  try { localStorage.setItem("telegramshop.mini.theme", theme.value); } catch { /* Session-only choice. */ }
+  applyTheme();
+});
+telegram?.onEvent?.("themeChanged", applyTheme);
+systemTheme.addEventListener?.("change", applyTheme);
 
 const titles = {
   plans: "ရနိုင်သော ပလန်များ", payments: "KBZPay ဖြင့် ငွေဖြည့်ရန်",
@@ -212,21 +232,18 @@ function paymentCard(account, view) {
   return node;
 }
 
-function keyCard(key) {
-  const node = card(`${key.plan || "Key"} · #${key.id}`);
-  node.append(element("p", key.enabled ? "အသုံးပြုနိုင်သည်" : "ပိတ်ထားသည်", "muted"),
-    lockedDetails(key, key.renewal_quota ? "နောက်ဆုံးသက်တမ်းတိုးချိန် ကျန်ဒေတာ" : "ပလန်ဒေတာ",
-      key.renewal_quota || key.data_quota));
-  if (key.subscription) {
-    const details = element("div", null, "key-link");
+function keyLink(label, value) {
+  const details = element("div", null, "key-link");
+  details.append(element("h4", label));
+  if (typeof value === "string" && value.trim()) {
     const link = element("textarea");
     link.readOnly = true;
     link.rows = 2;
-    link.value = key.subscription;
-    link.setAttribute("aria-label", "Subscription link");
+    link.value = value;
+    link.setAttribute("aria-label", label);
     const copyStatus = element("p", null, "muted");
     copyStatus.setAttribute("role", "status");
-    const copy = action("လင့်ခ် ကူးယူမည်", async () => {
+    const copy = action("ကူးယူမည်", async () => {
       try {
         await navigator.clipboard.writeText(link.value);
         copyStatus.textContent = "လင့်ခ် ကူးယူပြီးပါပြီ။";
@@ -236,9 +253,21 @@ function keyCard(key) {
         copyStatus.textContent = "ရွေးထားသော လင့်ခ်ကို ကူးယူပါ။";
       }
     }, "quiet");
-    details.append(link, copy, copyStatus);
-    node.append(details);
+    copy.setAttribute("aria-label", `${label} ကူးယူမည်`);
+    details.append(copy, link, copyStatus);
+  } else {
+    details.append(element("p", "မရရှိပါ", "muted"));
   }
+  return details;
+}
+
+function keyCard(key) {
+  const node = card(`${key.plan || "Key"} · #${key.id}`);
+  node.append(element("p", key.enabled ? "အသုံးပြုနိုင်သည်" : "ပိတ်ထားသည်", "muted"),
+    lockedDetails(key, key.renewal_quota ? "နောက်ဆုံးသက်တမ်းတိုးချိန် ကျန်ဒေတာ" : "ပလန်ဒေတာ",
+      key.renewal_quota || key.data_quota),
+    keyLink("Subscription Link", key.subscription),
+    keyLink("Config Key", key.config_uri));
   node.append(action("သက်တမ်းတိုးမည်", () => {
     selection = key;
     navigate("plans");
@@ -281,8 +310,11 @@ const renderers = {plans: planCard, payments: paymentCard, keys: keyCard,
 
 async function loadSession() {
   viewer = await api("session");
-  document.querySelector("#customer").textContent = viewer.name || "";
+  document.querySelector("#customer").textContent = viewer.telegram_name || viewer.name || "";
   document.querySelector("#balance").textContent = mmk(viewer.balance);
+  document.querySelector("#telegram-name").textContent = viewer.telegram_name || "မရရှိပါ";
+  document.querySelector("#telegram-id").textContent = viewer.telegram_id || "မရရှိပါ";
+  document.querySelector("#profile").hidden = false;
 }
 
 function renderIntro(section) {
@@ -344,6 +376,7 @@ async function navigate(section) {
   items.replaceChildren();
   items.dataset.section = section;
   heading.textContent = titles[section];
+  shopName.hidden = section !== "plans";
   const history = section === "orders" || section === "renewals";
   historyOptions.hidden = !history;
   for (const button of historyOptions.querySelectorAll("button")) {

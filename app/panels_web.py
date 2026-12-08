@@ -17,8 +17,6 @@ from app.services import monitoring, panel_status
 
 routes = web.RouteTableDef()
 PANEL_REQUESTS = web.AppKey("panel_requests", asyncio.Semaphore)
-NAV = """<nav aria-label="Panel navigation"><a href="/">Dashboard</a>
-<a href="/panels">Manage panels</a><a href="/overview">Inbound overview</a></nav>"""
 
 
 def record_id(value):
@@ -47,52 +45,53 @@ def panel_form(request, saved=None):
         config["base_url"] = valid_url
     suffix = f'/{saved["id"]}' if saved else ""
     revision = f'<input type="hidden" name="revision" value="{store.revision(saved)}">' if saved else ""
-    password_help = ("Enter the panel password when changing the management URL or username. "
-                     "Leave it blank to keep the saved password.") if saved else ""
+    password_help = ("စီမံရန် URL သို့မဟုတ် စီမံသူအမည် ပြောင်းလျှင် Panel စကားဝှက် ထည့်ပါ။ "
+                     "သိမ်းထားသည့် စကားဝှက်ကို ဆက်သုံးရန် ကွက်လပ်ထားပါ။") if saved else ""
     required = "" if saved else "required"
-    fields = input_field(config, "name", "Panel name", 'required maxlength="100"')
-    fields += input_field(config, "base_url", "Management URL", 'required type="url" maxlength="2048"')
-    fields += input_field(config, "username", "Management username", 'required maxlength="200"')
-    fields += input_field(config, "share_host", "Customer server host", 'required maxlength="253"')
+    fields = input_field(config, "name", "Panel အမည်", 'required maxlength="100"')
+    fields += input_field(config, "base_url", "စီမံရန် URL", 'required type="url" maxlength="2048"')
+    fields += input_field(config, "username", "စီမံသူအမည်", 'required maxlength="200"')
+    fields += input_field(config, "share_host", "ဖောက်သည် ချိတ်ဆက်မည့် host", 'required maxlength="253"')
     return f"""<form class="fields" method="post" action="/panels{suffix}/save">
 {csrf_input(request)}{revision}{fields}
-<label>Management password <input type="password" name="password" maxlength="512"
+<label>စီမံသူ စကားဝှက် <input type="password" name="password" maxlength="512"
 autocomplete="new-password" {required}></label>
 <p>{password_help}</p>
-<div class="actions"><button class="primary">{"Save changes" if saved else "Add panel"}</button>
-<button formaction="/panels{suffix}/test">Test connection</button></div></form>"""
+<div class="actions"><button class="primary">{"ပြောင်းလဲမှု သိမ်းရန်" if saved else "Panel ထည့်ရန်"}</button>
+<button formaction="/panels{suffix}/test">ချိတ်ဆက်မှု စစ်ရန်</button></div></form>"""
 
 
 def panel_card(request, row):
     panel_id = row["id"]
     token = csrf_input(request)
     action = "disable" if row["enabled"] else "enable"
-    monitor_link = (f' · <a href="/panels/{panel_id}/monitoring">Host monitoring</a>'
+    monitor_link = (f' · <a href="/panels/{panel_id}/monitoring">ဆာဗာ စောင့်ကြည့်မှု</a>'
                     if request["account"]["role"] == "owner" else "")
     return f"""<article class="card">
-<h2>{escape(row["name"] or "Unnamed panel")}</h2>
-<p>{"Enabled" if row["enabled"] else "Disabled"} · <a href="/overview?panel={panel_id}">View inbounds</a>{monitor_link}</p>
+<h2>{escape(row["name"] or "အမည်မဲ့ Panel")}</h2>
+<p>{"ဖွင့်ထားသည်" if row["enabled"] else "ပိတ်ထားသည်"} · <a href="/overview?panel={panel_id}">Inbound များ ကြည့်ရန်</a>{monitor_link}</p>
 {panel_form(request, row)}
 <div class="actions">
 <form method="post" action="/panels/{panel_id}/{action}">{token}
-<button>{action.title()}</button></form>
-<details><summary>Remove</summary><p>This removes the local panel configuration. Existing VPN keys stay on 3x-UI.</p>
+<button>{"ပိတ်ရန်" if row["enabled"] else "ဖွင့်ရန်"}</button></form>
+<details><summary>ဖယ်ရှားရန်</summary><p>ဤ Panel ဆက်တင်ကို ဖယ်ရှားပါမည်။ လက်ရှိ VPN key များသည် 3x-UI ပေါ်မှာ ကျန်ရှိပါမည်။</p>
 <form method="post" action="/panels/{panel_id}/remove">{token}
-<button class="danger">Confirm removal</button></form></details>
+<button class="danger">ဖယ်ရှားမှု အတည်ပြုရန်</button></form></details>
 </div></article>"""
 
 
 @routes.get("/panels")
 async def manage_panels(request):
     rows = await asyncio.to_thread(store.panel_rows)
-    cards = "".join(panel_card(request, row) for row in rows) if rows else "<p>No panels configured.</p>"
-    return page("3x-UI panels", f"""{NAV}
-<section class="card"><h2>Add panel</h2>{panel_form(request)}</section>
-<section class="grid" aria-label="Configured panels">{cards}</section>""")
+    cards = "".join(panel_card(request, row) for row in rows) if rows else "<p>Panel မသတ်မှတ်ရသေးပါ။</p>"
+    return page("3x-UI Panel များ", f"""
+<section class="card"><h2>Panel ထည့်ရန်</h2>{panel_form(request)}</section>
+<section class="grid" aria-label="သတ်မှတ်ထားသော Panel များ">{cards}</section>""")
 
 
 def result_page(title, message, status=200):
-    return page(title, f'{NAV}<p>{escape(message)}</p>', status)
+    return page(title, f'<p class="notice{" error" if status >= 400 else ""}">{escape(message)}</p>'
+                '<p><a href="/panels">Panel များသို့ ပြန်သွားရန်</a></p>', status)
 
 
 async def check_connection(request, url, username, password):
@@ -114,7 +113,7 @@ async def save_or_test(request):
         raise web.HTTPNotFound()
     previous = store.revision(saved) if saved is not None else None
     if previous is not None and previous != form.get("revision"):
-        return result_page("Panel changed", "Reload the panel form before editing.", 409)
+        return result_page("Panel ပြောင်းလဲထားသည်", "ပြင်ဆင်ရန် စာမျက်နှာကို ပြန်ဖွင့်ပါ။", 409)
     test_only = request.match_info["operation"] == "test"
     try:
         name = text_value(form, "name", 100, required=True)
@@ -129,7 +128,7 @@ async def save_or_test(request):
         if identity_changed and not password:
             raise panel_status.PanelInputError("Enter the panel password for the proposed management URL and username.")
     except ValueError as error:
-        return result_page("Panel settings", str(error), 400)
+        return result_page("Panel ဆက်တင်များ", str(error), 400)
 
     ciphertext = saved["password_enc"] if saved is not None else None
     try:
@@ -140,19 +139,19 @@ async def save_or_test(request):
                 password = panel_status.decrypt_password(cipher, saved)
             count = await check_connection(request, url, username, password)
             if test_only:
-                return result_page("Connection successful", f"Retrieved {count} inbounds. No changes were saved.")
+                return result_page("ချိတ်ဆက်မှု အောင်မြင်သည်", f"Inbound {count} ခု ရရှိသည်။ ပြောင်းလဲမှုများ မသိမ်းရသေးပါ။")
             if entered:
                 ciphertext = cipher.encrypt(password.encode("utf-8")).decode("utf-8")
     except panel_status.PanelInputError as error:
-        return result_page("Panel settings", str(error), 400)
+        return result_page("Panel ဆက်တင်များ", str(error), 400)
     except (XUIError, asyncio.TimeoutError, OSError, UnicodeError):
-        return result_page("Connection failed",
-                           "Could not authenticate and read inbounds over HTTPS. Saved settings were kept.", 502)
+        return result_page("ချိတ်ဆက်မှု မအောင်မြင်ပါ",
+                           "HTTPS ဖြင့် အတည်ပြုပြီး Inbound များကို ဖတ်၍ မရပါ။ သိမ်းထားသော ဆက်တင်များ ကျန်ရှိပါသည်။", 502)
 
     actor = await active_actor(request)
     config = (name, url, username, ciphertext, host)
     if not await asyncio.to_thread(store.save, panel_id, previous, config, actor):
-        return result_page("Panel changed", "The saved configuration changed during the connection check.", 409)
+        return result_page("Panel ပြောင်းလဲထားသည်", "The saved configuration changed during the connection check.", 409)
     raise web.HTTPSeeOther("/panels")
 
 
@@ -168,32 +167,45 @@ async def change_panel(request):
 
 
 def metric(value):
-    return "Unavailable" if value is None else str(value)
+    return "မရရှိပါ" if value is None else str(value)
 
 
 def inbound_row(row):
-    name = escape(row["name"] or "Unnamed inbound")
+    name = escape(row["name"] or "အမည်မဲ့ Inbound")
     panel_inbound_id = f'#{row["id"]} · ' if row["id"] is not None else ""
-    return f"""<li><h3>{panel_inbound_id}{name}{' · ' + escape(row["protocol"]) if row["protocol"] else ''}</h3>
-<dl><dt>Active client keys</dt><dd>{metric(row["active"])}</dd>
-<dt>Currently online clients</dt><dd>{metric(row["online"])}</dd></dl></li>"""
+    return f"""<tr><th scope="row">{panel_inbound_id}{name}{' · ' + escape(row["protocol"]) if row["protocol"] else ''}</th>
+<td>{metric(row["active"])}</td><td>{metric(row["online"])}</td></tr>"""
 
 
-def overview_card(panel, report, host_summary):
+def overview_card(panel, report, config, reading, show_inbounds):
     status, rows = report
-    if rows is None:
-        body = "<p>Inbound list unavailable.</p>"
+    connected = status == "Connected"
+    connection = {"Connected": "ချိတ်ဆက်ထားသည်", "Connection check timed out": "ချိတ်ဆက်မှု စစ်ဆေးချိန်ကုန်သွားသည်",
+                  "Connection check failed": "ချိတ်ဆက်မှု မအောင်မြင်ပါ"}.get(status, status)
+    online = sum(row["online"] for row in rows) if rows is not None and all(row["online"] is not None for row in rows) else None
+    if not show_inbounds:
+        body = f'<a href="/overview?panel={panel["id"]}">Inbound များ ကြည့်ရန်</a>'
+    elif rows is None:
+        body = '<p class="notice">Inbound စာရင်း မရရှိပါ။</p>'
     elif not rows:
-        body = "<p>No inbounds reported.</p>"
+        body = '<p class="notice">Inbound မရှိသေးပါ။</p>'
     else:
-        body = "<ul>" + "".join(inbound_row(row) for row in rows) + "</ul>"
-    return f"""<article class="card"><h2>{escape(panel["name"] or "Unnamed panel")}</h2>
-<dl><dt>Panel configuration</dt><dd>{"Enabled" if panel["enabled"] else "Disabled"}</dd>
-<dt>Connection status</dt><dd>{escape(status)}</dd></dl>{host_summary}{body}</article>"""
+        body = ('<div class="table-scroll" tabindex="0"><table aria-label="Inbound များ"><thead><tr>'
+                '<th scope="col">Inbound</th><th scope="col">အသုံးပြုနိုင်သော Key</th><th scope="col">အွန်လိုင်း</th>'
+                '</tr></thead><tbody>' + "".join(inbound_row(row) for row in rows) + "</tbody></table></div>")
+    host_summary = monitoring_summary(config, reading)
+    return f"""<article class="card"><h2>{escape(panel["name"] or "အမည်မဲ့ Panel")}</h2>
+<span class="chip{' off' if not connected else ''}">{escape(connection)}</span>
+<dl class="metrics"><div><dt>Panel အခြေအနေ</dt><dd>{"ဖွင့်ထားသည်" if panel["enabled"] else "ပိတ်ထားသည်"}</dd></div>
+<div><dt>လက်ရှိ အွန်လိုင်း Client</dt><dd>{metric(online)}</dd></div></dl>{host_summary}{body}</article>"""
 
 
 @routes.get("/overview", allow_head=False)
 async def overview(request):
+    return await panel_dashboard(request, show_inbounds=True)
+
+
+async def panel_dashboard(request, show_inbounds=False):
     selected = request.query.get("panel", "")
     selected_id = record_id(selected) if selected else None
     panels = await asyncio.to_thread(store.panel_rows)
@@ -202,7 +214,7 @@ async def overview(request):
         raise web.HTTPNotFound()
     options = "".join(
         f'<option value="{row["id"]}"{" selected" if row["id"] == selected_id else ""}>'
-        f'{escape(row["name"] or "Unnamed panel")} (#{row["id"]})</option>' for row in panels
+        f'{escape(row["name"] or "အမည်မဲ့ Panel")} (#{row["id"]})</option>' for row in panels
     )
     configs = await asyncio.to_thread(monitor_store.monitoring_rows)
     panel_reports, host_readings = await asyncio.gather(
@@ -210,15 +222,14 @@ async def overview(request):
         asyncio.gather(*(monitoring.fetch_metrics(request.app, configs.get(row["id"])) for row in targets)),
     )
     cards = "".join(
-        overview_card(row, report, monitoring_summary(configs.get(row["id"]), reading))
+        overview_card(row, report, configs.get(row["id"]), reading, show_inbounds)
         for row, report, reading in zip(targets, panel_reports, host_readings)
     )
-    return page("Inbound overview", f"""{NAV}
-<form method="get" action="/overview" class="actions">
-<label>Panel <select name="panel"><option value="">All panels</option>{options}</select></label>
-<button>Show inbounds</button></form>
-<p>Active keys are enabled and within their validity and traffic limits. Online counts use
-the panel's current online list and are unavailable if an online client cannot be attributed
-to a single inbound.</p>
-
-<section class="grid" aria-label="Panel status">{cards or "<p>No panels configured.</p>"}</section>""")
+    title = "Inbound များ" if show_inbounds else "ခြုံငုံသုံးသပ်ချက်"
+    path = "/overview" if show_inbounds else "/"
+    return page(title, f"""
+<p class="lede">Panel ချိတ်ဆက်မှု၊ ဆာဗာအသုံးပြုမှုနှင့် လက်ရှိ အွန်လိုင်း Client များ</p>
+<form method="get" action="{path}" class="card actions filter">
+<label>Panel ရွေးရန် <select name="panel"><option value="">Panel အားလုံး</option>{options}</select></label>
+<button class="primary">ကြည့်ရန်</button></form>
+<section class="grid" aria-label="Panel အခြေအနေ">{cards or '<p class="notice">Panel မသတ်မှတ်ရသေးပါ။ <a href="/panels">Panel ထည့်ရန်</a></p>'}</section>""")

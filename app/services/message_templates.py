@@ -169,6 +169,10 @@ def message(key, **values):
     if key not in HTML_HEADINGS:
         return text
     first, separator, rest = text.partition("\n")
+    if key == "welcome" and first == DEFAULTS["welcome"][1].partition("\n")[0] and values.get("shop_name"):
+        # Apply shop branding to the stock heading while leaving custom headings intact.
+        first = f'💎 {values["shop_name"]}'
+        rest = truncate(rest, delivery_limit(key) - size(first) - size(separator))
     return f"<b>{escape(first)}</b>{separator}{escape(rest)}" if first else escape(text)
 
 

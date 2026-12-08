@@ -193,13 +193,22 @@ class XUIPanel:
         try: limit=int(limit) if limit is not None else None
         except (TypeError,ValueError): limit=None
         return {'count':len(devices),'limit':limit,'available':True}
-    async def add_client(self,inbound,user_id,months,devices,tag,duration_days=None,quota_bytes=None):
+    def legacy_client_identity(self, inbound_id, user_id, tag):
+        email = ''.join(ch if ch.isalnum() or ch in '-_' else '-' for ch in f'{tag}-{user_id}')[:64]
+        return email, uuid.uuid5(uuid.NAMESPACE_URL, f'3xui:{self.base}:{inbound_id}:{email}')
+
+    @staticmethod
+    def inbound_clients(inbound):
+        clients = _dict(inbound.get('settings')).get('clients')
+        return [client for client in clients if isinstance(client, dict)] if isinstance(clients, list) else []
+
+    async def add_client(self,inbound,user_id,months,devices,tag,duration_days=None,quota_bytes=None,
+                         *, email, client_uuid):
         iid=int(inbound.get('id')); protocol=str(inbound.get('protocol','')).lower()
         if quota_bytes is not None and quota_bytes <= 0:
             raise XUIError("Client quota must be positive.")
-        # Deterministic identifiers make retrying the same order idempotent.
-        email=''.join(ch if ch.isalnum() or ch in '-_' else '-' for ch in f'{tag}-{user_id}')[:64]
-        stable=uuid.uuid5(uuid.NAMESPACE_URL,f'3xui:{self.base}:{iid}:{email}')
+        # The reservation is persisted before the first write and reused on retries.
+        stable=uuid.UUID(client_uuid)
         credential=str(stable)
         expiry=datetime.now(timezone.utc)+(timedelta(days=int(duration_days)) if duration_days is not None else relativedelta(months=int(months)))
         expires=int(expiry.timestamp()*1000)
@@ -218,10 +227,12 @@ class XUIPanel:
             else:
                 client['password']=secrets.token_urlsafe(24)
         if protocol=='vless': client['flow']=self._flow(inbound)
-        settings=_dict(inbound.get('settings')); current=settings.get('clients') or []
+        current = self.inbound_clients(inbound)
         # Retry after an interrupted response: reuse the already-created account.
-        prior=next((x for x in current if x.get('email')==email),None)
+        prior = next((x for x in current if str(x.get('email') or '').casefold() == email.casefold()), None)
         if prior:
+            if prior.get("email") != email or prior.get("subId") != stable.hex[:16]:
+                raise XUIError("The assigned email belongs to a different panel client.")
             if quota_bytes is not None and int(prior.get("totalGB") or 0) != quota_bytes:
                 raise XUIError("Existing panel client quota differs from the order.")
             client.update(prior)

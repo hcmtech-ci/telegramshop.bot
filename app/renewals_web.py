@@ -17,13 +17,11 @@ from app.services import renewals as service
 
 
 routes = web.RouteTableDef()
-STATUS = {"pending": "Awaiting review", "reserved": "Wallet reserved", "recovery": "Needs reconciliation",
-          "complete": "Completed", "refunded": "Refunded", "declined": "Declined"}
-DATA_OPTIONS = {"add": "Add plan data to the current remaining quota", "replace": "Replace remaining quota with the plan quota"}
-TIME_OPTIONS = {"add": "Add plan days to future expiry, or start now if expired",
-                "replace": "Replace expiry with plan days starting now"}
-NAV = '<nav aria-label="Renewals"><a href="/">Dashboard</a><a href="/renewals">Key renewals</a></nav>'
-
+STATUS = {"pending": "စစ်ဆေးရန် ကျန်ရှိသည်", "reserved": "ငွေ ယာယီဖြတ်ထားသည်", "recovery": "ပြန်လည်စစ်ဆေးရန် လိုသည်",
+          "complete": "ပြီးစီးသည်", "refunded": "ငွေပြန်အမ်းပြီး", "declined": "ပယ်ချပြီး"}
+DATA_OPTIONS = {"add": "ကျန်ဒေတာထဲ ပလန်ဒေတာ ထပ်ပေါင်းရန်", "replace": "ကျန်ဒေတာကို ပလန်ဒေတာဖြင့် အစားထိုးရန်"}
+TIME_OPTIONS = {"add": "လက်ရှိ ကုန်ဆုံးချိန်မှ စ၍ ရက်တိုးရန်၊ သက်တမ်းကုန်ပြီးပါက ယခုမှ စရန်",
+                "replace": "ယခုမှ စ၍ ပလန်သက်တမ်းအသစ် သတ်မှတ်ရန်"}
 
 def lookup_id(raw):
     if not raw.isascii() or not raw.isdecimal() or len(raw) > 19 or not 0 < int(raw) < 2**63:
@@ -37,8 +35,8 @@ def title(row):
 
 
 def back_page(row, message, status):
-    return page(f'Renewal #{row["id"]}', f'{NAV}<p>{escape(message)}</p>'
-                f'<p><a href="/renewals/{row["id"]}">Review request</a></p>', status=status)
+    return page(f'သက်တမ်းတိုးမှု #{row["id"]}', f'<p class="notice{" error" if status >= 400 else ""}">{escape(message)}</p>'
+                f'<p><a href="/renewals/{row["id"]}">တောင်းဆိုချက် စစ်ဆေးရန်</a></p>', status=status)
 
 
 def preview_signature(request, encoded):
@@ -78,29 +76,29 @@ async def index(request):
     rows = await asyncio.to_thread(store.renewal_page, offset)
     items = "".join(f'<li><a href="/renewals/{row["id"]}">#{row["id"]} {escape(title(row))}</a> '
                     f'· {STATUS[row["status"]]}</li>' for row in rows[:30])
-    previous = f'<a href="/renewals?offset={max(0, offset-30)}">Previous</a>' if offset else ""
-    older = f'<a href="/renewals?offset={offset+30}">Next</a>' if len(rows) > 30 else ""
-    return page("Key renewals", f'{NAV}<ul>{items}</ul><nav>{previous}{older}</nav>' if items else
-                f'{NAV}<p>No renewal requests on this page.</p>{previous}')
+    previous = f'<a href="/renewals?offset={max(0, offset-30)}">ယခင်</a>' if offset else ""
+    older = f'<a href="/renewals?offset={offset+30}">နောက်ထပ်</a>' if len(rows) > 30 else ""
+    return page("Key သက်တမ်းတိုးမှု", f'<ul class="records">{items}</ul><nav class="pager">{previous}{older}</nav>' if items else
+                f'<p>သက်တမ်းတိုး တောင်းဆိုချက် မရှိပါ။</p>{previous}')
 
 
 def limit_summary(before, target):
     old_limit = service.data_display(before["quota"] or None)
     used = before["up"] + before["down"]
     return f"""<dl>
-<dt>Client enabled</dt><dd>{'Yes' if before["enabled"] else 'No'}</dd>
-<dt>Traffic used</dt><dd>{service.data_display(used)}</dd>
-<dt>Current quota limit</dt><dd>{old_limit}</dd>
-<dt>Current remaining data</dt><dd>{service.data_display(service.remaining(before))}</dd>
-<dt>Current expiry</dt><dd>{service.expiry_display(before["expiry"])}</dd>
-<dt>Resulting quota limit</dt><dd>{service.data_display(target["quota"])}</dd>
-<dt>Resulting remaining data</dt><dd>{service.data_display(target["quota"] - used)}</dd>
-<dt>Resulting expiry</dt><dd>{service.expiry_display(target["expiry"])}</dd></dl>"""
+<dt>Client ဖွင့်ထားမှု</dt><dd>{'Yes' if before["enabled"] else 'No'}</dd>
+<dt>သုံးပြီး ဒေတာ</dt><dd>{service.data_display(used)}</dd>
+<dt>လက်ရှိ ဒေတာကန့်သတ်ချက်</dt><dd>{old_limit}</dd>
+<dt>လက်ရှိ ကျန်ဒေတာ</dt><dd>{service.data_display(service.remaining(before))}</dd>
+<dt>လက်ရှိ ကုန်ဆုံးချိန်</dt><dd>{service.expiry_display(before["expiry"])}</dd>
+<dt>ဒေတာကန့်သတ်ချက် အသစ်</dt><dd>{service.data_display(target["quota"])}</dd>
+<dt>ကျန်ဒေတာ အသစ်</dt><dd>{service.data_display(target["quota"] - used)}</dd>
+<dt>ကုန်ဆုံးချိန် အသစ်</dt><dd>{service.expiry_display(target["expiry"])}</dd></dl>"""
 
 
 def select_policy(name, label, options):
     values = "".join(f'<option value="{key}">{escape(text)}</option>' for key, text in options.items())
-    return f'<label>{label}<select name="{name}" required><option value="">Choose a policy</option>{values}</select></label>'
+    return f'<label>{label}<select name="{name}" required><option value="">လုပ်ဆောင်ပုံ ရွေးရန်</option>{values}</select></label>'
 
 
 @routes.get(r"/renewals/{renewal_id:[0-9]{1,19}}")
@@ -119,21 +117,21 @@ async def detail(request):
     form = ""
     if row["status"] == "pending":
         form = f"""<form class="fields" action="/renewals/{renewal_id}/preview" method="post">{token}
-{select_policy("data_policy", "Data", DATA_OPTIONS)}
-{select_policy("time_policy", "Time", TIME_OPTIONS)}
-<div><button class="primary">Preview renewal</button></div></form>
-<form action="/renewals/{renewal_id}/decline" method="post">{token}<button>Decline request</button></form>"""
+{select_policy("data_policy", "ဒေတာ", DATA_OPTIONS)}
+{select_policy("time_policy", "သက်တမ်း", TIME_OPTIONS)}
+<div><button class="primary">သက်တမ်းတိုးမည့် အချက်အလက် ကြည့်ရန်</button></div></form>
+<form action="/renewals/{renewal_id}/decline" method="post">{token}<button>တောင်းဆိုချက် ပယ်ရန်</button></form>"""
     elif row["status"] in ("reserved", "recovery"):
         form = f"""<form action="/renewals/{renewal_id}/recover" method="post">{token}
-<button class="primary">Reconcile saved renewal</button></form>"""
+<button class="primary">သိမ်းထားသော သက်တမ်းတိုးမှု ပြန်စစ်ရန်</button></form>"""
     limits = ""
     if row["before_json"]:
         limits = (f'<p>{DATA_OPTIONS[row["data_policy"]]}. {TIME_OPTIONS[row["time_policy"]]}.</p>'
                   + limit_summary(json.loads(row["before_json"]), json.loads(row["target_json"])))
-    return page(f"Renewal #{renewal_id}", f"""{NAV}<h2>{escape(title(row))}</h2>
-<p>{STATUS[row["status"]]} · Telegram customer {row["user_id"]}</p>
-<p>Plan: {service.data_display(row["purchased_bytes"])} · {row["duration_days"]} days · {row["price_mmk"]:,} MMK</p>
-{limits}{form}<h2>Audit history</h2><ol>{history}</ol>""")
+    return page(f"သက်တမ်းတိုးမှု #{renewal_id}", f"""<section class="card"><h2>{escape(title(row))}</h2>
+<p>{STATUS[row["status"]]} · Telegram ဖောက်သည် {row["user_id"]}</p>
+<p>ပလန် {service.data_display(row["purchased_bytes"])} · {row["duration_days"]} ရက် · {row["price_mmk"]:,} MMK</p>
+{limits}{form}</section><h2>လုပ်ဆောင်မှု မှတ်တမ်း</h2><ol>{history}</ol>""")
 
 
 @routes.post(r"/renewals/{renewal_id:[0-9]{1,19}}/{action:preview|approve|recover|decline}")
@@ -155,14 +153,14 @@ async def review(request):
                 raise store.RenewalError("Choose both a data policy and a time policy.")
             before, result = await service.preview(row, data_policy, time_policy)
             signed = sign_preview(request, row, before, data_policy, time_policy)
-            return page(f'Preview renewal #{renewal_id}', f"""{NAV}<h2>{escape(title(row))}</h2>
+            return page(f'သက်တမ်းတိုးမည့် အချက်အလက် #{renewal_id}', f"""<section class="card"><h2>{escape(title(row))}</h2>
 <p>{DATA_OPTIONS[data_policy]}. {TIME_OPTIONS[time_policy]}.</p>
-<p>Wallet charge: {row["price_mmk"]:,} MMK. Usage and time are refreshed on confirmation.</p>
+<p>ပိုက်ဆံအိတ်မှ ဖြတ်မည့်ငွေ {row["price_mmk"]:,} MMK။ အတည်ပြုချိန်တွင် အသုံးပြုမှုနှင့် သက်တမ်းကို ပြန်စစ်ပါမည်။</p>
 {limit_summary(before, result)}
 <form action="/renewals/{renewal_id}/approve" method="post">{csrf_input(request)}
 <input type="hidden" name="preview" value="{signed}">
-<button class="primary">Confirm and charge wallet</button></form>
-<p><a href="/renewals/{renewal_id}">Change policies</a></p>""")
+<button class="primary">အတည်ပြုပြီး ပိုက်ဆံအိတ်မှ ဖြတ်ရန်</button></form>
+<p><a href="/renewals/{renewal_id}">လုပ်ဆောင်ပုံ ပြောင်းရန်</a></p></section>""")
         if action == "approve":
             before, data_policy, time_policy = check_preview(request, row, form.get("preview", ""))
             await service.approve(row, before, data_policy, time_policy, lambda: active_actor(request))

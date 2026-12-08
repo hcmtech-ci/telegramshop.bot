@@ -1,16 +1,19 @@
 """Customer Mini App routes, restricted to the separately configured HTTPS origin."""
 
 import asyncio
+from html import escape
 import os
 from pathlib import Path
 import re
 import sqlite3
+from string import Template
 
 from aiohttp import web
 
 from app.config.mini_app import MiniAppConfig
 from app.database import customer_shop as shop, mini_app as store, renewals
 from app.database.admin_accounts import telegram_admin
+from app.database.branding import display_names
 from app.services.mini_app_auth import telegram_customer
 from app.services.shop_order_notice import notify_order, order_payment
 from app.support_web import SUPPORT_BOT
@@ -79,6 +82,7 @@ async def customer(request):
     user, blocked, is_admin = await asyncio.to_thread(customer_state, verified["id"])
     if blocked:
         raise CustomerError(403, blocked)
+    request["verified_telegram_user"] = verified
     return verified["id"], user, is_admin
 
 
@@ -88,7 +92,11 @@ def asset(name, content_type):
 
 @routes.get("/mini")
 async def shell(request):
-    return asset("index.html", "text/html")
+    names = await asyncio.to_thread(display_names)
+    markup = Template((ASSETS / "index.html").read_text(encoding="utf-8"))
+    return web.Response(text=markup.substitute(shop_name=escape(names["shop_name"]),
+                                                mini_app_name=escape(names["mini_app_name"])),
+                        content_type="text/html")
 
 
 @routes.get("/mini/shop.css")
@@ -103,11 +111,15 @@ async def browser_code(request):
 
 @routes.get("/mini/api/session")
 async def session(request):
-    _, user, is_admin = await customer(request)
+    user_id, user, is_admin = await customer(request)
+    telegram_user = request["verified_telegram_user"]
+    display_name = " ".join(telegram_user[field].strip() for field in ("first_name", "last_name")
+                            if isinstance(telegram_user.get(field), str) and telegram_user[field].strip())
     return web.json_response({
         "name": user["name"] if user else None, "balance": str(user["balance"]) if user else "0",
         "admin_free": is_admin, "registered": user is not None,
         "bot_username": request.app[CONFIG].bot_username,
+        "telegram_name": display_name or None, "telegram_id": str(user_id),
     })
 
 

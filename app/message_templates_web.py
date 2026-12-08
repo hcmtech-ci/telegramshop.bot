@@ -13,8 +13,6 @@ from app.services import message_templates as templates
 
 
 routes = web.RouteTableDef()
-NAV = '<nav aria-label="Message templates"><a href="/">Dashboard</a><a href="/message-templates">Message templates</a></nav>'
-
 
 def label(key):
     return key.removeprefix("bot_").replace("_", " ").capitalize()
@@ -36,7 +34,7 @@ async def index(request):
     for group, keys in by_group.items():
         links = "".join(f'<li><a href="/message-templates/{key}">{escape(label(key))}</a></li>' for key in keys)
         cards += f'<section class="card"><h2>{escape(group)}</h2><ul>{links}</ul></section>'
-    return page("Telegram message templates", f'{NAV}<div class="grid">{cards}</div>')
+    return page("Telegram စာတိုပုံစံများ", f'<div class="grid">{cards}</div>')
 
 
 def editor(request, key, body, revision, audit, error=None, status=200):
@@ -48,26 +46,26 @@ def editor(request, key, body, revision, audit, error=None, status=200):
             error = str(invalid)
     required = templates.required_fields(key)
     fields = ", ".join(f"<code>{{{name}}}</code>" for name in required)
-    field_hint = f"<p>Required placeholders: {fields}</p>" if fields else "<p>This message uses no placeholders.</p>"
+    field_hint = f"<p>လိုအပ်သော နေရာဖြည့်တန်ဖိုးများ {fields}</p>" if fields else "<p>ဤစာတိုတွင် နေရာဖြည့်တန်ဖိုး မလိုပါ။</p>"
     locked = ""
     if key in templates.LOCKED_DETAILS:
         names = ", ".join(field.replace("_", " ") for field, _ in templates.LOCKED_DETAILS[key])
-        locked = f"<p>Locked details appended by the bot: {escape(names)}.</p>"
+        locked = f"<p>Bot မှ ထည့်ပေးမည့် ပြင်လို့မရသော အချက်အလက်များ {escape(names)}.</p>"
     alerts = f'<p role="alert">{escape(str(error))}</p>' if error else ""
     events = "".join(f'<li>{escape(row["changed_at"])} · {escape(row["actor_username"])} '
                      f'({escape(row["actor_role"])})</li>' for row in audit)
-    history = f'<details><summary>Recent changes</summary><ul>{events}</ul></details>' if events else ""
-    return page(label(key), f"""{NAV}
+    history = f'<details><summary>မကြာသေးမီ ပြောင်းလဲမှုများ</summary><ul>{events}</ul></details>' if events else ""
+    return page(label(key), f"""
 <section class="card">
-{alerts}<p>Message text is plain text. The bot adds any formatting.</p>{field_hint}{locked}
+{alerts}<p>စာသားသက်သက် ထည့်ပါ။ Bot က စာပုံစံ ထည့်ပေးပါမည်။</p>{field_hint}{locked}
 <form class="fields" action="/message-templates/{key}" method="post">
 {csrf_input(request)}
 <input type="hidden" name="revision" value="{revision}">
-<label>Message text <textarea name="body" rows="9" maxlength="4096" required>{escape(body)}</textarea></label>
-<div class="actions"><button name="action" value="preview">Preview</button>
-<button class="primary" name="action" value="save">Save</button></div></form>
+<label>စာသား <textarea name="body" rows="9" maxlength="4096" required>{escape(body)}</textarea></label>
+<div class="actions"><button name="action" value="preview">အစမ်းကြည့်ရန်</button>
+<button class="primary" name="action" value="save">သိမ်းရန်</button></div></form>
 </section>
-<section class="card"><h2>Preview with sample values</h2>
+<section class="card"><h2>နမူနာတန်ဖိုးဖြင့် အစမ်းကြည့်ရန်</h2>
 <div class="message-body">{escape(preview)}</div></section>{history}""", status)
 
 

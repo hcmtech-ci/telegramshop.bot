@@ -10,14 +10,16 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from app.admin_forms import active_actor, csrf_input, verify_csrf
-from app.admin_layout import STYLE_HASH, page
+from app.admin_forms import active_actor, csrf_input, require_owner, verify_csrf
+from app.admin_layout import STYLE_HASH, THEME_HASH, admin_page_context, page
+from app.branding_web import routes as branding_routes
+from app.database.branding import display_names
 from app.config.mini_app import mini_app_config
 from app.database.backup_runtime import live_data_lock
 from app.message_templates_web import routes as message_template_routes
 from app import mini_app_web
 from app.monitoring_web import routes as monitoring_routes
-from app.panels_web import PANEL_REQUESTS, routes as panel_routes
+from app.panels_web import PANEL_REQUESTS, panel_dashboard, routes as panel_routes
 from app.renewals_web import routes as renewal_routes
 from app.restore_web import RESTORE_UPLOAD, routes as restore_routes
 from app.services import admin_auth as auth
@@ -44,7 +46,7 @@ async def security_headers(request, response):
         "Cache-Control": "no-store",
         "Content-Security-Policy": (
             "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "
-            f"style-src 'sha256-{STYLE_HASH}'; img-src 'self'"
+            f"style-src 'sha256-{STYLE_HASH}'; script-src 'sha256-{THEME_HASH}'; img-src 'self'"
         ),
         # Native same-origin form POSTs need a non-null Origin for authorize().
         "Referrer-Policy": "same-origin",
@@ -59,7 +61,9 @@ async def authorize(request, handler):
     if request.method == "POST" and request.headers.get("Origin") != request.app[ORIGIN]:
         raise web.HTTPForbidden(text="Invalid request origin.")
     if handler in (login_page, login):
-        return await handler(request)
+        names = await asyncio.to_thread(display_names)
+        with admin_page_context(request, names["admin_name"]):
+            return await handler(request)
 
     token = request.cookies.get(COOKIE, "")
     account = None
@@ -71,20 +75,23 @@ async def authorize(request, handler):
         raise web.HTTPUnauthorized()
     request["account"] = account
     request["token"] = token
-    return await handler(request)
+    names = await asyncio.to_thread(display_names)
+    with admin_page_context(request, names["admin_name"]):
+        return await handler(request)
 
 
 def login_form(message=""):
-    return f"""<p>{escape(message)}</p>
-<form action="/login" method="post">
-<label>Username <input name="username" autocomplete="username" maxlength="64" required></label>
-<label>Password <input name="password" type="password" autocomplete="current-password"
+    notice = f'<p class="notice error" role="alert">{escape(message)}</p>' if message else ""
+    return f"""{notice}
+<form class="card fields" action="/login" method="post">
+<label>အကောင့်အမည် <input name="username" autocomplete="username" maxlength="64" required></label>
+<label>စကားဝှက် <input name="password" type="password" autocomplete="current-password"
 maxlength="128" required></label>
-<button>Sign in</button></form>"""
+<button class="primary">ဝင်ရန်</button></form>"""
 
 
 async def login_page(request):
-    return page("Admin sign in", login_form())
+    return page("Admin အကောင့်ဝင်ရန်", login_form())
 
 
 async def password_operation(request, operation, *args):
@@ -108,7 +115,7 @@ async def login(request):
         request, auth.sign_in, form.get("username", ""), form.get("password", ""),
     )
     if token is None:
-        return page("Admin sign in", login_form("Invalid username or password."), status=401)
+        return page("Admin အကောင့်ဝင်ရန်", login_form("အကောင့်အမည် သို့မဟုတ် စကားဝှက် မမှန်ပါ။"), status=401)
 
     response = web.HTTPSeeOther("/")
     response.set_cookie(
@@ -126,19 +133,7 @@ async def logout(request):
 
 
 async def home(request):
-    account = request["account"]
-    management = '<p><a href="/accounts">Manage admin accounts</a> · <a href="/restore">Restore app data</a></p>' if account["role"] == "owner" else ""
-    return page("Admin Web App", f"""
-<p>Signed in as {escape(account["username"])} ({escape(account["role"])}).</p>
-<nav aria-label="Shop settings"><a href="/kbzpay">KBZPay settings</a>
-<a href="/plans">Plan management</a><a href="/panels">Manage panels</a><a href="/overview">Inbound overview</a><a href="/renewals">Key renewals</a><a href="/support">Support Inbox</a><a href="/message-templates">Message templates</a></nav>
-{management}
-<form action="/logout" method="post"><button>Sign out</button></form>""")
-
-
-def require_owner(request):
-    if request["account"]["role"] != "owner":
-        raise web.HTTPForbidden()
+    return await panel_dashboard(request)
 
 
 async def read_form(request):
@@ -149,47 +144,47 @@ async def read_form(request):
 
 def admin_row(account, csrf):
     account_id = account["id"]
-    status = "Active" if account["active"] else "Inactive"
+    status = "အသုံးပြုနိုင်သည်" if account["active"] else "ပိတ်ထားသည်"
     deactivate = (
-        f'<form action="/accounts/{account_id}/deactivate" method="post">{csrf}<button>Deactivate</button></form>'
+        f'<form action="/accounts/{account_id}/deactivate" method="post">{csrf}<button class="danger">အကောင့်ပိတ်ရန်</button></form>'
         if account["active"] else ""
     )
     telegram_id = account["telegram_id"]
     return f"""
-<li>{escape(account["username"])} · {status} · {"Telegram ID " + str(telegram_id) if telegram_id else "Telegram unlinked"}
+<li class="card">{escape(account["username"])} · {status} · {"Telegram ID " + str(telegram_id) if telegram_id else "Telegram မချိတ်ထားပါ"}
 <form action="/accounts/{account_id}/telegram" method="post">{csrf}
 <label>Telegram ID <input name="telegram_id" inputmode="numeric" maxlength="19" value="{telegram_id or ""}"></label>
-<button>Save Telegram ID</button></form>
+<button>Telegram ID သိမ်းရန်</button></form>
 <form action="/accounts/{account_id}/reset" method="post">{csrf}
-<label>Replacement password <input name="password" type="password" autocomplete="new-password"
+<label>စကားဝှက်အသစ် <input name="password" type="password" autocomplete="new-password"
 minlength="15" maxlength="128" required></label>
-<button>Reset password</button></form>
+<button>စကားဝှက် ပြောင်းရန်</button></form>
 {deactivate}</li>"""
 
 
 async def accounts(request):
-    require_owner(request)
+    require_owner(request["account"])
     admins = await asyncio.to_thread(auth.list_admins)
     csrf = csrf_input(request)
     rows = "".join(admin_row(account, csrf) for account in admins)
-    return page("Admin accounts", f"""
-<p><a href="/">Back to dashboard</a></p>
-<h2>Create an Admin</h2><p>To remove Telegram bot access, clear the Telegram ID and save.</p>
-<form action="/accounts" method="post">{csrf}
-<label>Username <input name="username" minlength="3" maxlength="64" required></label>
-<label>Telegram ID (optional) <input name="telegram_id" inputmode="numeric" maxlength="19"></label>
-<label>Password <input name="password" type="password" autocomplete="new-password"
+    return page("Admin အကောင့်များ", f"""
+
+<h2>Admin အသစ် ထည့်ရန်</h2><p>Bot အသုံးပြုခွင့် ဖြုတ်ရန် Telegram ID ကို ရှင်းပြီး သိမ်းပါ။</p>
+<form class="card fields" action="/accounts" method="post">{csrf}
+<label>အကောင့်အမည် <input name="username" minlength="3" maxlength="64" required></label>
+<label>Telegram ID (ထည့်လိုပါက) <input name="telegram_id" inputmode="numeric" maxlength="19"></label>
+<label>စကားဝှက် <input name="password" type="password" autocomplete="new-password"
 minlength="15" maxlength="128" required></label>
-<button>Create Admin</button></form>
+<button class="primary">Admin ထည့်ရန်</button></form>
 <ul>{rows}</ul>""")
 
 
 def account_form_error(error):
-    return page("Admin accounts", f'<p>{escape(str(error))}</p><p><a href="/accounts">Back</a></p>', 400)
+    return page("Admin အကောင့်များ", f'<p>{escape(str(error))}</p><p><a href="/accounts">ပြန်သွားရန်</a></p>', 400)
 
 
 async def create_account(request):
-    require_owner(request)
+    require_owner(request["account"])
     form = await read_form(request)
     verify_csrf(request, form)
     await active_actor(request)
@@ -204,7 +199,7 @@ async def create_account(request):
 
 
 async def change_account(request):
-    require_owner(request)
+    require_owner(request["account"])
     account_id = int(request.match_info["account_id"])
     if not 0 < account_id < 2**63:
         raise web.HTTPNotFound()
@@ -259,6 +254,7 @@ def create_app(origin):
     app.add_routes(renewal_routes)
     app.add_routes(support_routes)
     app.add_routes(message_template_routes)
+    app.add_routes(branding_routes)
     app.add_routes(mini_app_web.routes)
     app.cleanup_ctx.append(support_context)
     app.cleanup_ctx.append(backup_context)

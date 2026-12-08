@@ -31,8 +31,9 @@ def panel_id_from(request):
 
 
 def monitoring_page(title, panel_id, message, status=200):
-    return page(title, f'<p>{escape(message)}</p><p><a href="/panels/{panel_id}/monitoring">'
-                       'Back to monitoring settings</a></p>', status)
+    return page(title, f'<p class="notice{" error" if status >= 400 else ""}">{escape(message)}</p>'
+                       f'<p><a href="/panels/{panel_id}/monitoring">'
+                       'စောင့်ကြည့်မှု ဆက်တင်များသို့ ပြန်ရန်</a></p>', status)
 
 
 def numeric_setting(form, key, low, high):
@@ -67,31 +68,30 @@ async def settings(request):
     base = f"/panels/{panel_id}/monitoring"
     token = csrf_input(request)
     version = f'<input type="hidden" name="version" value="{values["version"]}">'
-    endpoint = input_field(values, "endpoint", "HTTPS metrics URL", 'type="url" required maxlength="2048"')
+    endpoint = input_field(values, "endpoint", "တိုင်းတာချက် HTTPS URL", 'type="url" required maxlength="2048"')
     password = '<input name="token" type="password" autocomplete="new-password" maxlength="43"'
     password += '>' if config else ' required>'
     checked = "checked" if values["alerts_enabled"] else ""
     limits = "".join(input_field(values, key, label, 'type="number" required min="1" max="100"')
-                     for key, label in (("cpu_limit", "CPU threshold (%)"),
-                                        ("memory_limit", "RAM threshold (%)"), ("disk_limit", "Disk threshold (%)")))
-    cooldown = input_field(values, "cooldown_minutes", "Repeat alert cooldown (minutes)",
+                     for key, label in (("cpu_limit", "CPU သတိပေးအဆင့် (%)"),
+                                        ("memory_limit", "RAM သတိပေးအဆင့် (%)"), ("disk_limit", "Disk သတိပေးအဆင့် (%)")))
+    cooldown = input_field(values, "cooldown_minutes", "ထပ်မံ သတိပေးရန် ကြာချိန် (မိနစ်)",
                            'type="number" required min="5" max="1440"')
     actions = f"""<div class="actions">
-<form method="post" action="{base}/test">{token}<button>Test saved endpoint</button></form>
-<details><summary>Remove monitoring</summary>
-<form method="post" action="{base}/remove">{token}{version}<button class="danger">Confirm removal</button></form>
+<form method="post" action="{base}/test">{token}<button>သိမ်းထားသည့် URL စစ်ရန်</button></form>
+<details><summary>စောင့်ကြည့်မှု ဖယ်ရန်</summary>
+<form method="post" action="{base}/remove">{token}{version}<button class="danger">ဖယ်ရှားမှု အတည်ပြုရန်</button></form>
 </details></div>""" if config else ""
-    return page("Host monitoring", f"""
-<nav aria-label="Monitoring navigation"><a href="/panels">Manage panels</a>
-<a href="/overview?panel={panel_id}">Inbound overview</a></nav>
+    return page("ဆာဗာ စောင့်ကြည့်မှု", f"""
+<p><a href="/overview?panel={panel_id}">Inbound များ ကြည့်ရန်</a></p>
 <h2>{escape(panel["name"] or "Unnamed panel")}</h2>
 <section class="card"><form class="fields" method="post" action="{base}/save">
 {token}{version}{endpoint}
 <label>Agent token {password}</label>
-<p>Enter the token when adding monitoring or changing its URL. Leave it empty to keep the stored token.</p>
-<label class="check"><input type="checkbox" name="alerts_enabled" value="1" {checked}> Send Telegram alerts to the Owner</label>
+<p>စောင့်ကြည့်မှု ထည့်ရာတွင် သို့မဟုတ် URL ပြောင်းရာတွင် token ထည့်ပါ။ သိမ်းထားသည့် token ကို ဆက်သုံးရန် ကွက်လပ်ထားပါ။</p>
+<label class="check"><input type="checkbox" name="alerts_enabled" value="1" {checked}> Owner ကို Telegram မှ သတိပေးရန်</label>
 {limits}{cooldown}
-<div><button class="primary">Save monitoring settings</button></div></form></section>
+<div><button class="primary">စောင့်ကြည့်မှု ဆက်တင် သိမ်းရန်</button></div></form></section>
 {actions}""")
 
 
@@ -148,38 +148,44 @@ async def change(request):
 
 def sizes(value):
     if value is None:
-        return "Unavailable"
+        return "မရရှိပါ"
     gib = 1024**3
     return f'{value["used"] / gib:.2f} / {value["total"] / gib:.2f} GiB'
 
 
 def rate(value):
-    return "Unavailable" if value is None else f"{value / 1024:.1f} KiB/s"
+    return "မရရှိပါ" if value is None else f"{value / 1024:.1f} KiB/s"
 
 
 def uptime(value):
     if value is None:
-        return "Unavailable"
+        return "မရရှိပါ"
     days, remainder = divmod(int(value), 86400)
     hours, seconds = divmod(remainder, 3600)
     return f"{days}d {hours}h {seconds // 60}m"
 
 
 def monitoring_summary(config, reading):
-    if config is None:
-        return "<h3>Host metrics</h3><p>Unavailable. Agent not configured.</p>"
-    if not monitoring.fresh(reading):
-        return "<h3>Host metrics</h3><p>Unavailable. No fresh reading.</p>"
-    stamp = datetime.fromtimestamp(reading["sampled_at"], timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    cpu = reading["cpu_percent"]
-    services = reading["services"]
-    network = reading["network"]
-    return f"""<h3>Host metrics</h3><p>Sampled {stamp}</p>
-<dl><dt>CPU usage</dt><dd>{f"{cpu:.1f}%" if cpu is not None else "Unavailable"}</dd>
-<dt>RAM used / total</dt><dd>{sizes(reading["memory"])}</dd>
-<dt>Root disk used / total</dt><dd>{sizes(reading["disk"])}</dd>
-<dt>Network receive</dt><dd>{rate(network["rx_bytes_per_sec"])}</dd>
-<dt>Network transmit</dt><dd>{rate(network["tx_bytes_per_sec"])}</dd>
-<dt>Host uptime</dt><dd>{uptime(reading["uptime_seconds"])}</dd>
-<dt>3x-UI service</dt><dd>{(services["panel"] or "Unavailable").capitalize()}</dd>
-<dt>Xray service</dt><dd>{(services["xray"] or "Unavailable").capitalize()}</dd></dl>"""
+    if config is not None and monitoring.fresh(reading):
+        stamp = datetime.fromtimestamp(reading["sampled_at"], timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        note = f"တိုင်းတာချိန် {stamp}"
+        cpu = reading["cpu_percent"]
+        network = reading["network"]
+        services = reading["services"]
+        service_states = {"up": "လုပ်ဆောင်နေသည်", "down": "ရပ်နေသည်"}
+        extra = f"""<details><summary>ဆာဗာ အချက်အလက်များ</summary>
+<dl><dt>လက်ခံ ကွန်ရက်နှုန်း</dt><dd>{rate(network["rx_bytes_per_sec"])}</dd>
+<dt>ပို့ ကွန်ရက်နှုန်း</dt><dd>{rate(network["tx_bytes_per_sec"])}</dd>
+<dt>ဆာဗာ လည်ပတ်ချိန်</dt><dd>{uptime(reading["uptime_seconds"])}</dd>
+<dt>3x-UI service</dt><dd>{service_states.get(services["panel"], "မရရှိပါ")}</dd>
+<dt>Xray service</dt><dd>{service_states.get(services["xray"], "မရရှိပါ")}</dd></dl></details>"""
+        memory, disk = reading["memory"], reading["disk"]
+    else:
+        note = "Monitoring agent မသတ်မှတ်ရသေးပါ။" if config is None else "လတ်တလော တိုင်းတာချက် မရရှိပါ။"
+        cpu = memory = disk = None
+        extra = ""
+    return f"""<dl class="metrics">
+<div><dt>CPU အသုံးပြုမှု</dt><dd>{f"{cpu:.1f}%" if cpu is not None else "မရရှိပါ"}</dd></div>
+<div><dt>RAM သုံး / စုစုပေါင်း</dt><dd>{sizes(memory)}</dd></div>
+<div><dt>Disk သုံး / စုစုပေါင်း</dt><dd>{sizes(disk)}</dd></div></dl>
+<p class="lede">{note}</p>{extra}"""
