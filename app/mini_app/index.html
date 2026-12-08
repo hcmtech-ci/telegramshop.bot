@@ -11,40 +11,48 @@
 </head>
 <body>
   <main class="shell">
+    <div class="masthead">
+      <span class="brand-mark" aria-hidden="true">✦</span>
+      <span class="brand">Telegram ဆိုင်</span>
+    </div>
     <header class="hero">
-      <div>
-        <p class="brand">Telegram ဆိုင်</p>
-        <h1>သင့်ဝန်ဆောင်မှုများ</h1>
+      <div class="wallet">
+        <h1>ပိုက်ဆံအိတ် လက်ကျန်</h1>
+        <strong id="balance">—</strong>
         <p id="customer" class="customer"></p>
       </div>
-      <div class="wallet">
-        <span>ပိုက်ဆံအိတ် လက်ကျန်</span>
-        <strong id="balance">—</strong>
-      </div>
+      <button type="button" class="wallet-action" id="wallet-topup" hidden><span aria-hidden="true">＋</span> ငွေဖြည့်ရန်</button>
     </header>
     <p id="status" class="notice" role="status" aria-live="polite">အကောင့် စစ်ဆေးနေပါသည်…</p>
-    <nav class="sections" aria-label="ဆိုင်ကဏ္ဍများ" id="sections" hidden>
-      <button type="button" data-view="plans" aria-current="page">ပလန်များ</button>
-      <button type="button" data-view="payments">ငွေဖြည့်ရန်</button>
-      <button type="button" data-view="keys">ကျွန်ုပ်၏ Key များ</button>
-      <button type="button" data-view="orders">အော်ဒါများ</button>
-      <button type="button" data-view="renewals">သက်တမ်းတိုးမှု</button>
-      <button type="button" data-view="support">အကူအညီ</button>
-    </nav>
     <section class="content" id="content" aria-labelledby="section-title" hidden>
       <div class="section-head">
         <h2 id="section-title" tabindex="-1"></h2>
-        <button type="button" class="quiet" id="refresh">ပြန်ဖတ်မည်</button>
+        <button type="button" class="quiet" id="refresh">ပြန်ဖတ်</button>
       </div>
       <div id="intro"></div>
+      <div id="history-options" class="history-options" role="group" aria-label="မှတ်တမ်း အမျိုးအစား" hidden>
+        <button type="button" data-view="orders" aria-pressed="true">အော်ဒါများ</button>
+        <button type="button" data-view="renewals" aria-pressed="false">သက်တမ်းတိုးမှု</button>
+      </div>
+      <p id="loading" class="loading" role="status" hidden>အချက်အလက် ရယူနေပါသည်…</p>
       <div id="items" class="items"></div>
       <button type="button" class="quiet more" id="more" hidden>နောက်ထပ်ကြည့်မည်</button>
     </section>
   </main>
+  <nav class="sections" aria-label="ဆိုင်ကဏ္ဍများ" id="sections" hidden>
+    <div class="nav-inner">
+      <button type="button" data-view="plans" aria-current="page"><span aria-hidden="true">▦</span>ဆိုင်</button>
+      <button type="button" data-view="payments"><span aria-hidden="true">＋</span>ငွေဖြည့်</button>
+      <button type="button" data-view="keys"><span aria-hidden="true">⚿</span>Key များ</button>
+      <button type="button" data-view="orders"><span aria-hidden="true">◷</span>မှတ်တမ်း</button>
+      <button type="button" data-view="support"><span aria-hidden="true">?</span>အကူအညီ</button>
+    </div>
+  </nav>
   <dialog id="confirm" aria-labelledby="confirm-title">
     <form method="dialog">
       <h2 id="confirm-title"></h2>
       <p id="confirm-copy"></p>
+      <dl class="checkout-total"><dt id="confirm-total-label"></dt><dd id="confirm-total"></dd></dl>
       <div class="actions">
         <button value="cancel" class="quiet" autofocus>မလုပ်တော့ပါ</button>
         <button value="confirm" class="primary">အတည်ပြုမည်</button>

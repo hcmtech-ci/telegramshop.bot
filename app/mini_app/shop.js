@@ -11,9 +11,12 @@ const items = document.querySelector("#items");
 const more = document.querySelector("#more");
 const confirmDialog = document.querySelector("#confirm");
 const refreshButton = document.querySelector("#refresh");
+const walletTopUp = document.querySelector("#wallet-topup");
+const historyOptions = document.querySelector("#history-options");
+const loading = document.querySelector("#loading");
 
 const titles = {
-  plans: "ဝယ်ယူနိုင်သော ပလန်များ", payments: "KBZPay ဖြင့် ငွေဖြည့်ရန်",
+  plans: "ရနိုင်သော ပလန်များ", payments: "KBZPay ဖြင့် ငွေဖြည့်ရန်",
   keys: "ကျွန်ုပ်၏ Key များ", orders: "အော်ဒါမှတ်တမ်း",
   renewals: "သက်တမ်းတိုး တောင်းဆိုချက်များ", support: "အကူအညီ မှတ်တမ်း",
 };
@@ -121,10 +124,14 @@ function lockedDetails(record, quotaLabel, quota) {
   ]);
 }
 
-function confirmAction(title, copy) {
-  if (typeof confirmDialog.showModal !== "function") return Promise.resolve(window.confirm(copy));
+function confirmAction(title, copy, totalLabel, total) {
+  if (typeof confirmDialog.showModal !== "function") {
+    return Promise.resolve(window.confirm(`${title}\n\n${copy}\n${totalLabel} ${total}`));
+  }
   document.querySelector("#confirm-title").textContent = title;
   document.querySelector("#confirm-copy").textContent = copy;
+  document.querySelector("#confirm-total-label").textContent = totalLabel;
+  document.querySelector("#confirm-total").textContent = total;
   confirmDialog.returnValue = "cancel";
   return new Promise((resolve) => {
     confirmDialog.addEventListener("close", () => resolve(confirmDialog.returnValue === "confirm"), {once: true});
@@ -140,8 +147,10 @@ async function choosePlan(plan, button) {
   try {
     const charged = !key && viewer.admin_free ? mmk("0") : mmk(plan.price_mmk);
     const title = key ? "သက်တမ်းတိုးရန် တောင်းဆိုမည်" : "ပလန် ဝယ်ယူမည်";
-    const terms = `${plan.name}\n${plan.quota_gb} GB · ${plan.validity_days} ရက် · ${plan.device_limit} စက်\n${charged}`;
-    if (!await confirmAction(title, terms)) return;
+    const terms = `${plan.name}\n${plan.quota_gb} GB · ${plan.validity_days} ရက် · ${plan.device_limit} စက်`;
+    const totalLabel = key ? "သက်တမ်းတိုး ပလန်တန်ဖိုး" : "အော်ဒါ စုစုပေါင်း";
+    if (!await confirmAction(title, terms, totalLabel, charged)) return;
+    notice("တောင်းဆိုချက် ဆောင်ရွက်နေပါသည်…");
     const body = {plan_id: plan.id, revision: plan.revision};
     if (key) {
       const result = await api("renewal", {...body, kind: key.kind, key_id: key.id});
@@ -167,13 +176,13 @@ async function choosePlan(plan, button) {
 
 function planCard(plan) {
   const node = card(plan.name);
+  node.classList.add("plan-card");
   node.append(element("p", mmk(plan.price_mmk), "price"), fields([
     ["ဒေတာ", `${plan.quota_gb} GB`], ["သက်တမ်း", `${plan.validity_days} ရက်`],
-    ["စက်အရေအတွက်", plan.device_limit],
+    ["စက်", `${plan.device_limit} စက်အထိ`],
   ]));
   const button = action(selection ? "ဤပလန်ဖြင့် သက်တမ်းတိုးမည်" : "ဝယ်ယူမည်", () => choosePlan(plan, button));
-  node.append(element("div", null, "actions"));
-  node.lastElementChild.append(button);
+  node.append(button);
   return node;
 }
 
@@ -185,15 +194,18 @@ function paymentCard(account, view) {
     const image = element("img", null, "qr");
     image.alt = "KBZPay QR";
     image.hidden = true;
-    node.append(image);
+    const pending = element("p", "QR ပုံ ရယူနေပါသည်…", "muted");
+    pending.setAttribute("role", "status");
+    node.append(pending, image);
     api(`payment/${account.id}/qr`, null, true).then((blob) => {
       if (view !== generation) return;
       const url = URL.createObjectURL(blob);
       qrUrls.add(url);
       image.src = url;
       image.hidden = false;
+      pending.remove();
     }).catch(() => {
-      if (view === generation) image.replaceWith(element("p", "QR ပုံကို ပြန်ဖတ်၍ မရပါ။", "muted"));
+      if (view === generation) pending.textContent = "QR ပုံကို ပြန်ဖတ်၍ မရပါ။";
     });
   }
   node.append(action("Bot chat တွင် ငွေဖြည့်မည်", () => botChat(`shop_topup_${account.id}`)));
@@ -206,14 +218,25 @@ function keyCard(key) {
     lockedDetails(key, key.renewal_quota ? "နောက်ဆုံးသက်တမ်းတိုးချိန် ကျန်ဒေတာ" : "ပလန်ဒေတာ",
       key.renewal_quota || key.data_quota));
   if (key.subscription) {
-    const details = element("details");
-    details.append(element("summary", "Subscription link"));
+    const details = element("div", null, "key-link");
     const link = element("textarea");
     link.readOnly = true;
     link.rows = 2;
     link.value = key.subscription;
     link.setAttribute("aria-label", "Subscription link");
-    details.append(link);
+    const copyStatus = element("p", null, "muted");
+    copyStatus.setAttribute("role", "status");
+    const copy = action("လင့်ခ် ကူးယူမည်", async () => {
+      try {
+        await navigator.clipboard.writeText(link.value);
+        copyStatus.textContent = "လင့်ခ် ကူးယူပြီးပါပြီ။";
+      } catch {
+        link.focus();
+        link.select();
+        copyStatus.textContent = "ရွေးထားသော လင့်ခ်ကို ကူးယူပါ။";
+      }
+    }, "quiet");
+    details.append(link, copy, copyStatus);
     node.append(details);
   }
   node.append(action("သက်တမ်းတိုးမည်", () => {
@@ -279,17 +302,33 @@ function renderIntro(section) {
 
 async function loadItems(section, view, offset = 0) {
   more.disabled = true;
+  loading.hidden = false;
+  items.setAttribute("aria-busy", "true");
   try {
     const data = await api(`list/${section}?offset=${offset}`);
     if (view !== generation) return;
     items.append(...data.items.map((item) => renderers[section](item, view)));
-    if (offset === 0 && !data.items.length) items.append(element("p", empty[section], "card"));
+    if (offset === 0 && !data.items.length) items.append(element("p", empty[section], "empty-state"));
     next = data.next;
     more.hidden = next === null;
   } catch (error) {
-    if (view === generation) showError(error);
+    if (view === generation) {
+      if (offset === 0) {
+        const state = element("div", null, "card");
+        const message = element("p", errors[error.message] || errors.unavailable);
+        message.setAttribute("role", "alert");
+        state.append(message, action("ထပ်ကြိုးစားမည်", () => navigate(section), "quiet"));
+        items.append(state);
+      } else {
+        showError(error);
+      }
+    }
   } finally {
-    if (view === generation) more.disabled = false;
+    if (view === generation) {
+      more.disabled = false;
+      loading.hidden = true;
+      items.setAttribute("aria-busy", "false");
+    }
   }
 }
 
@@ -303,21 +342,33 @@ async function navigate(section) {
   next = null;
   more.hidden = true;
   items.replaceChildren();
+  items.dataset.section = section;
   heading.textContent = titles[section];
+  const history = section === "orders" || section === "renewals";
+  historyOptions.hidden = !history;
+  for (const button of historyOptions.querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.view === section));
+  }
   for (const button of sections.querySelectorAll("button")) {
-    if (button.dataset.view === section) button.setAttribute("aria-current", "page");
+    if (button.dataset.view === (history ? "orders" : section)) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
   renderIntro(section);
   await loadItems(section, view);
 }
 
-sections.addEventListener("click", (event) => {
+function openTab(event) {
   const view = event.target.closest("button")?.dataset.view;
   if (view) {
     navigate(view);
     heading.focus();
   }
+}
+sections.addEventListener("click", openTab);
+historyOptions.addEventListener("click", openTab);
+walletTopUp.addEventListener("click", () => {
+  navigate("payments");
+  heading.focus();
 });
 more.addEventListener("click", () => {
   if (next !== null) loadItems(page, generation, next);
@@ -342,6 +393,7 @@ async function start() {
     await loadSession();
     sections.hidden = false;
     content.hidden = false;
+    walletTopUp.hidden = false;
     await navigate("plans");
   } catch (error) {
     showError(error);
