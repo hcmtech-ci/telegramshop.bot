@@ -11,7 +11,7 @@ For a base domain such as `example.com`, publish these public DNS records:
 | `admin.example.com` | VPS public IPv4 | VPS public IPv6, if reachable |
 | `mini.example.com` | VPS public IPv4 | VPS public IPv6, if reachable |
 
-Use direct DNS records with proxying disabled. Every published address must reach this VPS. Remove stale AAAA records and wait for DNS changes to propagate. Allow inbound TCP **80** and **443** at both the provider firewall and the VPS firewall. If UFW is already active, the VPS rules can be added with `sudo ufw allow 80/tcp` and `sudo ufw allow 443/tcp`. Keep TCP **8080** private. Free ports 80 and 443 on fresh installations. The wizard accepts the Nginx listeners it already manages.
+Use direct DNS records with proxying disabled. Every published address must reach this VPS. Remove stale AAAA records and wait for DNS changes to propagate. Allow inbound TCP **80** and **443** at both the provider firewall and the VPS firewall. If UFW is already active, the VPS rules can be added with `sudo ufw allow 80/tcp` and `sudo ufw allow 443/tcp`. Keep the internal application port private. Free ports 80 and 443 on fresh installations. The wizard accepts the Nginx listeners it already manages.
 
 Have a Let’s Encrypt contact email, the bot token and public username, and the Owner username and numeric Telegram ID ready. The recovery Owner password accepts 6–128 characters.
 
@@ -37,7 +37,9 @@ Code and the virtual environment live under `/opt/telegramshop.bot`. Databases a
 
 ## HTTPS and renewal
 
-Nginx serves the HTTP-01 challenge on TCP 80 and redirects other requests to TCP 443 once HTTPS is configured. Certbot obtains one Let’s Encrypt certificate covering both names. Both hosts proxy to the loopback app on port 8080. The Mini App host serves `/mini` and its subpaths only.
+Nginx serves the HTTP-01 challenge on TCP 80 and redirects other requests to TCP 443 once HTTPS is configured. Certbot obtains one Let’s Encrypt certificate covering both names. Both hosts proxy to the app on `127.0.0.1`. The Mini App host serves `/mini` and its subpaths only.
+
+The internal app uses TCP **8080** by default. If that port is occupied during fresh installation or restore preparation, the wizard suggests a free port. Press Enter to accept it or enter another unused TCP port from 1024 to 65535. Leave the existing listener running. The selected port appears in the setup summary and is saved as `ADMIN_WEB_PORT` in the protected `.env`. Apply the same port to every upstream if adapting the Nginx templates for a manual deployment.
 
 The wizard checks trusted TLS for both hostnames from the VPS and checks the Admin login and Mini App pages when the web service is running. Systemd status reflects the local processes. Check public access and bot operation from another network and Telegram. Certbot’s timer renews the certificate using the same webroot and reloads Nginx after renewal.
 
@@ -55,6 +57,8 @@ sudo bash install.sh
 ```
 
 Choose **3 · Resume Setup** when offered. A recognized partial install reuses the domain, bot settings, keys, and saved contact email. Enter the Owner password again if database setup did not complete. A recognized completed install goes straight to confirmation and verifies HTTPS and service status without replacing the code or databases. Use the separate deployment procedure for code updates.
+
+Resume and reruns reuse the saved internal port. Older installations without `ADMIN_WEB_PORT` use 8080. If a different service has taken the saved port while Telegram Shop is stopped, identify it with `sudo ss -ltnp 'sport = :8080'` (substitute the saved port). Resolve the conflict with that service’s operator before retrying. Coordinate any deliberate Telegram Shop port change across the app configuration and both Nginx upstreams.
 
 If a stage fails, the wizard prints the stage, its root-only log path under `/var/log/telegramshop-install.*.log`, and a retry instruction. Read the exact reported log with `sudo less /var/log/telegramshop-install.<suffix>.log`. If Certbot reports a timeout or authorization error, verify both DNS names from outside the VPS, disable DNS proxying, remove unreachable AAAA records, and check TCP 80 ingress in both firewalls. Open TCP 443 for HTTPS. After correcting the problem, run the same installer command. Matching Nginx configuration and valid certificates are reused.
 

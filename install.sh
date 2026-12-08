@@ -30,7 +30,7 @@ begin_stage() {
 fail() {
     printf '%s\n' "$1" >&2
     if [[ -n $stage ]]; then
-        printf '\nရပ်ထားသည့်အဆင့် — %s\n%s\nLog: %s\n%s\nRetry: sudo bash install.sh\n' \
+        printf '\nFailed stage: %s\n%s\nLog: %s\n%s\nRetry: sudo bash install.sh\n' \
             "$stage" "$1" "$log_path" "$next_step" >&3
     fi
     exit 1
@@ -109,6 +109,47 @@ ask_owner_password() {
 yes_no() { matches "$1" '^[Yy]([Ee][Ss])?$|^[Nn]([Oo])?$|^$'; }
 is_yes() { matches "$1" '^[Yy]([Ee][Ss])?$'; }
 
+valid_backend_port() {
+    [[ $1 =~ ^[1-9][0-9]{3,4}$ ]] && (( $1 >= 1024 && $1 <= 65535 ))
+}
+
+load_backend_listeners() {
+    local tables=(/proc/net/tcp)
+    [[ ! -e /proc/net/tcp6 ]] || tables+=(/proc/net/tcp6)
+    # Include wildcard listeners and both address families before packages are installed.
+    backend_listeners=$(awk 'FNR > 1 && $4 == "0A" {sub(/^.*:/, "", $2); print toupper($2)}' "${tables[@]}") ||
+        fail 'Could not inspect local TCP listeners.'
+}
+
+backend_port_available() {
+    local hex
+    printf -v hex '%04X' "$1"
+    [[ $'\n'$backend_listeners$'\n' != *$'\n'"$hex"$'\n'* ]]
+}
+
+validate_backend_choice() {
+    local candidate=${1:-$2}
+    valid_backend_port "$candidate" || return 1
+    load_backend_listeners
+    backend_port_available "$candidate"
+}
+
+choose_backend_port() {
+    backend_port=8080
+    load_backend_listeners
+    backend_port_available "$backend_port" && return 0
+
+    local suggested choice
+    for (( suggested=8081; suggested<=65535; suggested++ )); do
+        backend_port_available "$suggested" && break
+    done
+    (( suggested <= 65535 )) || fail 'No available loopback port was found above TCP 8080.'
+    printf 'TCP 8080 is already in use. Choose an internal port for Telegram Shop.\n' >&3
+    ask_validated ask "Internal loopback port [$suggested]: " choice validate_backend_choice \
+        'Enter an unused TCP port from 1024 to 65535.' "$suggested" || return 1
+    backend_port=${choice:-$suggested}
+}
+
 collect_inputs() {
     case "$installation" in
         fresh)
@@ -126,6 +167,7 @@ collect_inputs() {
         ask_validated ask 'Base domain (example.com): ' base_domain valid_domain \
             'Enter a DNS domain without a scheme, path, IP address, or port.' || return 1
         base_domain=${base_domain,,}
+        choose_backend_port || return 1
     fi
     admin_domain=admin.$base_domain
     mini_domain=mini.$base_domain
@@ -167,8 +209,8 @@ collect_inputs() {
         partial) label="Resume Setup / $label" ;;
         complete) label="Verify existing installation / $label" ;;
     esac
-    printf '\n%s\n  Admin: https://%s/login\n  Mini:  https://%s/mini\n  TCP 80: ACME and redirects · TCP 443: HTTPS\n' \
-        "$label" "$admin_domain" "$mini_domain" >&3
+    printf '\n%s\n  Admin: https://%s/login\n  Mini:  https://%s/mini\n  TCP 80: ACME and redirects · TCP 443: HTTPS\n  Internal app: 127.0.0.1:%s\n' \
+        "$label" "$admin_domain" "$mini_domain" "$backend_port" >&3
     ask_validated ask 'Confirm and continue? [y/N]: ' confirm yes_no 'Enter y or n.' || return 1
     is_yes "$confirm" || cancel 0
 }
@@ -179,6 +221,7 @@ prompt_setup() {
         base_domain=$saved_domain
         contact_email=$saved_contact
         mode=$saved_mode
+        backend_port=$saved_backend_port
         collect_inputs && return 0
     done
 }
@@ -245,6 +288,9 @@ try:
             raise ValueError
         data[key] = value
     base = data.get("ADMIN_WEB_ORIGIN", "").removeprefix("https://admin.")
+    port = data.pop("ADMIN_WEB_PORT", "8080")
+    if not re.fullmatch(r"[1-9][0-9]{3,4}", port) or not 1024 <= int(port) <= 65535:
+        raise ValueError
     if (data.keys() != expected.keys() | patterns.keys() | {"ADMIN_WEB_ORIGIN", "MINI_APP_ORIGIN"}
             or data["ADMIN_WEB_ORIGIN"] != f"https://admin.{base}"
             or data["MINI_APP_ORIGIN"] != f"https://mini.{base}"
@@ -254,12 +300,12 @@ try:
         raise ValueError
     if not re.fullmatch(r"[a-z0-9.-]+", base):
         raise ValueError
-    print(base, "1" if data["BACKUP_SCHEDULER_ENABLED"] == "1" else "2")
+    print(base, "1" if data["BACKUP_SCHEDULER_ENABLED"] == "1" else "2", port)
 except (OSError, ValueError):
     sys.exit(1)
 PY
     ) || fail 'This installer cannot recognize the saved .env. Back it up and see deploy/install.md.'
-    read -r saved_domain saved_mode <<< "$config"
+    read -r saved_domain saved_mode saved_backend_port <<< "$config"
     valid_domain "$saved_domain" || fail 'The saved base domain is invalid.'
     if present "$contact_file"; then
         [[ -f $contact_file && ! -L $contact_file && $(stat -c '%u:%a' "$contact_file") == 0:600 ]] &&
@@ -275,7 +321,7 @@ matches_marker() {
 
 detect_installation() {
     installation=fresh
-    saved_domain='' saved_contact='' saved_mode='' database_ready=0
+    saved_domain='' saved_contact='' saved_mode='' saved_backend_port=8080 database_ready=0
     if present "$app_dir/.env"; then
         getent passwd "$service_user" >/dev/null && getent group "$service_user" >/dev/null ||
             fail "The saved installation is missing the $service_user account or group. Back up its data before repair."
@@ -513,9 +559,15 @@ exec >>"$log_path" 2>&1
 trap 'status=$?; fail "Stage command failed (exit $status)."' ERR
 
 http_config=$(sed -e "s/__ADMIN_DOMAIN__/$admin_domain/g" -e "s/__MINI_DOMAIN__/$mini_domain/g" "$source_dir/deploy/acme-nginx.conf.template")
+render_https_config() {
+    local template=$1 domain_placeholder=$2 host=$3
+    sed -e "s/$domain_placeholder/$host/g" -e "s/__CERT_NAME__/$cert_name/g" \
+        -e "s|http://127.0.0.1:8080;|http://127.0.0.1:$backend_port;|g" "$template"
+}
+
 https_config=$(
-    sed -e "s/__DOMAIN__/$admin_domain/g" -e "s/__CERT_NAME__/$cert_name/g" "$source_dir/deploy/admin-nginx.conf.template"
-    sed -e "s/__SHOP_DOMAIN__/$mini_domain/g" -e "s/__CERT_NAME__/$cert_name/g" "$source_dir/deploy/mini-app-nginx.conf.template"
+    render_https_config "$source_dir/deploy/admin-nginx.conf.template" __DOMAIN__ "$admin_domain"
+    render_https_config "$source_dir/deploy/mini-app-nginx.conf.template" __SHOP_DOMAIN__ "$mini_domain"
 )
 
 check_units() {
@@ -590,6 +642,7 @@ save_configuration() {
             printf 'OWNER_USERNAME=%s\nOWNER_TELEGRAM_ID=%s\nADMIN_WEB_ORIGIN=https://%s\n' \
                 "$owner_username" "$owner_id" "$admin_domain"
             printf 'MINI_APP_ORIGIN=https://%s\nMINI_APP_BOT_USERNAME=%s\n' "$mini_domain" "$bot_username"
+            printf 'ADMIN_WEB_PORT=%s\n' "$backend_port"
             printf 'DB_PATH=%s/database/shop.sqlite3\nADMIN_DB_PATH=%s/database/admin.sqlite3\nBACKUP_DIR=%s/backups\n' \
                 "$state_dir" "$state_dir" "$state_dir"
         } > "$app_dir/.env"
@@ -681,7 +734,8 @@ finally:
 check_app_https() {
     local attempt
     for attempt in {1..10}; do
-        if curl -fsS --noproxy '*' --max-time 3 --resolve "$admin_domain:443:127.0.0.1" \
+        if curl -fsS --noproxy '*' --max-time 3 -o /dev/null "http://127.0.0.1:$backend_port/login" &&
+            curl -fsS --noproxy '*' --max-time 3 --resolve "$admin_domain:443:127.0.0.1" \
             -o /dev/null "https://$admin_domain/login" &&
             curl -fsS --noproxy '*' --max-time 3 --resolve "$mini_domain:443:127.0.0.1" \
                 -o /dev/null "https://$mini_domain/mini"; then
@@ -698,22 +752,23 @@ report_unit() {
     printf '  %s — %s\n' "$1" "${status:-unknown}" >&3
 }
 
-begin_stage 'တပ်ဆင်မှု စစ်ဆေးနေသည်' 'Review the conflicting path or service before retrying. Keep existing data and configuration.'
+begin_stage 'Checking installation' 'Review the conflicting path or service before retrying. Keep existing data and configuration.'
 check_units
 check_config_path "$http_site" "$http_config"
 check_config_path "$https_site" "$https_config"
 
-begin_stage 'လိုအပ်သော စနစ်ပက်ကေ့ချ်များ စစ်ဆေးနေသည်' 'Check the apt error in the log, fix package access or interrupted dpkg, then retry.'
+begin_stage 'Checking required system packages' 'Check the apt error in the log, fix package access or interrupted dpkg, then retry.'
 install_packages ca-certificates curl dnsutils iproute2 openssl python3 python3-venv
 /usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
     fail 'Python 3.10 or newer is required. Use a supported Ubuntu or Debian release.'
 
-begin_stage 'DNS နှင့် port များ စစ်ဆေးနေသည်' 'Fix the reported DNS records or port conflict before retrying.'
+begin_stage 'Checking DNS and ports' 'Fix the reported DNS records or port conflict before retrying.'
 check_listeners
-if [[ $installation != complete ]]; then
-    backend_listeners=$(ss -H -ltn '( sport = :8080 )')
-    [[ -z $backend_listeners ]] ||
-        fail 'TCP 8080 is in use. Free the loopback app port, or use a manually managed deployment.'
+if [[ $installation != complete ]] || ! systemctl is-active --quiet "$web_unit"; then
+    load_backend_listeners
+    if ! backend_port_available "$backend_port"; then
+        fail "Internal TCP port $backend_port is now in use. For fresh setup rerun to choose another port. For a saved installation see deploy/install.md."
+    fi
 fi
 if ! dns_result=$(/usr/bin/python3 -I "$source_dir/deploy/check-install-dns.py" "$admin_domain" "$mini_domain" 2>&1); then
     fail "$dns_result"
@@ -721,11 +776,11 @@ fi
 printf '%s\n' "$dns_result"
 
 if [[ $installation == fresh ]]; then
-    begin_stage 'တပ်ဆင်မှု ဆက်တင်များ သိမ်းနေသည်' 'If no valid .env was saved, preserve any partial data and follow the recovery steps in deploy/install.md.'
+    begin_stage 'Saving installation settings' 'If no valid .env was saved, preserve any partial data and follow the recovery steps in deploy/install.md.'
     save_configuration
 fi
 
-begin_stage 'Nginx၊ HTTPS နှင့် သက်တမ်းတိုးမှု ပြင်ဆင်နေသည်' 'Review the Nginx or Certbot error in the log. Check DNS-only records and inbound TCP 80/443 at the provider and VPS firewalls.'
+begin_stage 'Configuring Nginx, HTTPS, and renewal' 'Review the Nginx or Certbot error in the log. Check DNS-only records and inbound TCP 80/443 at the provider and VPS firewalls.'
 if ! package_installed nginx && ! present "$http_site"; then
     # Nginx may start during package installation. Make a later retry recognize its listener.
     if ! present "${http_site%/*}"; then
@@ -738,13 +793,13 @@ configure_https
 
 if [[ $installation != complete ]]; then
     if (( ! database_ready )); then
-        begin_stage 'အက်ပ်ဖိုင်များနှင့် Python ပက်ကေ့ချ်များ ပြင်ဆင်နေသည်' 'Fix the Python or permissions error in the log, then select Resume Setup.'
+        begin_stage 'Installing app files and Python dependencies' 'Fix the Python or permissions error in the log, then select Resume Setup.'
         install_application
 
-        begin_stage 'Database နှင့် Owner account ပြင်ဆင်နေသည်' 'If database files already exist without a completion marker, back them up and follow deploy/install.md before retrying.'
+        begin_stage 'Setting up databases and the Owner account' 'If database files already exist without a completion marker, back them up and follow deploy/install.md before retrying.'
         initialize_databases
     fi
-    begin_stage 'systemd services ပြင်ဆင်နေသည်' 'Review the systemd error and select Resume Setup. Keep your databases and keys.'
+    begin_stage 'Configuring systemd services' 'Review the systemd error and select Resume Setup. Keep your databases and keys.'
     for unit in "$bot_unit" "$web_unit"; do
         if ! present "$unit_dir/$unit"; then
             (umask 022; set -o noclobber; cat -- "$source_dir/deploy/$unit" > "$unit_dir/$unit")
@@ -761,14 +816,14 @@ if [[ $mode == 1 ]]; then
         printf '\nStop any old bot instance using this token before starting services.\n' >&3
         ask 'Start and enable both application services now? [y/N]: ' start_services
         if is_yes "$start_services"; then
-            begin_stage 'အက်ပ် services စတင်နေသည်' "Check sudo systemctl status $web_unit $bot_unit and their journal before retrying."
+            begin_stage 'Starting application services' "Check sudo systemctl status $web_unit $bot_unit and their journal before retrying."
             systemctl enable --now "$web_unit" "$bot_unit"
             started_services=1
         fi
     fi
 else
     if ! systemctl is-active --quiet "$web_unit"; then
-        begin_stage 'Restore အတွက် Admin Web App စတင်နေသည်' "Check sudo systemctl status $web_unit. Keep the bot stopped."
+        begin_stage 'Starting the Admin Web App for restore' "Check sudo systemctl status $web_unit. Keep the bot stopped."
         systemctl start "$web_unit"
     fi
 fi
@@ -787,7 +842,7 @@ if systemctl is-active --quiet "$web_unit"; then
     if check_app_https; then
         printf 'Admin login and Mini App pages: reachable through local HTTPS\n' >&3
     else
-        begin_stage 'HTTPS မှတစ်ဆင့် အက်ပ်စာမျက်နှာများ စစ်ဆေးနေသည်' "Check sudo systemctl status $web_unit and its journal before retrying."
+        begin_stage 'Checking app pages over HTTPS' "Check sudo systemctl status $web_unit and its journal before retrying."
         fail 'TLS passed, but the app pages did not respond successfully.'
     fi
 fi

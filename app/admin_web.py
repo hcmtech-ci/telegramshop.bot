@@ -271,7 +271,10 @@ def main():
             host = os.getenv("ADMIN_WEB_BIND_HOST", "127.0.0.1")
             if host not in ("127.0.0.1", "0.0.0.0"):
                 raise ValueError("ADMIN_WEB_BIND_HOST must be 127.0.0.1 or 0.0.0.0.")
-            web.run_app(app, host=host, port=8080, access_log=None)
+            port = os.getenv("ADMIN_WEB_PORT", "8080")
+            if not (port.isascii() and port.isdecimal() and len(port) <= 5 and 1024 <= int(port) <= 65535):
+                raise ValueError("ADMIN_WEB_PORT must be an unprivileged TCP port (1024–65535).")
+            web.run_app(app, host=host, port=int(port), access_log=None)
     except ValueError as error:
         raise SystemExit(str(error)) from None
 
