@@ -165,6 +165,7 @@ def emergency_owner_recovery():
 
 
 def main():
+    from app.database.backup_runtime import live_data_lock
     from getpass import getpass
     import sys
 
@@ -174,7 +175,8 @@ def main():
         try:
             if input("Type RESET OWNER 2FA to revoke all Owner sessions and reset 2FA: ") != "RESET OWNER 2FA":
                 raise SystemExit("Recovery cancelled.")
-            emergency_owner_recovery()
+            with live_data_lock(exclusive=True):
+                emergency_owner_recovery()
         except (EOFError, KeyboardInterrupt):
             raise SystemExit("Recovery cancelled.") from None
         except ValueError as error:
@@ -185,7 +187,8 @@ def main():
         password = getpass("New Owner password (6–128 characters): ")
         if password != getpass("Confirm Owner password: "):
             raise ValueError("The passwords do not match.")
-        reset_owner_password(password)
+        with live_data_lock(exclusive=True):
+            reset_owner_password(password)
     except (EOFError, KeyboardInterrupt):
         raise SystemExit("Password reset cancelled.") from None
     except ValueError as error:

@@ -32,6 +32,17 @@ PRODUCTION_DERIVE = auth.derive_password
 
 
 class SecurityTests(unittest.TestCase):
+    def test_runtime_refuses_unresolved_go_restore(self):
+        marker = self.root / ".shop-restore-in-progress"
+        marker.write_text("fixture-operation", encoding="ascii")
+        for exclusive in (False, True):
+            with self.assertRaisesRegex(backup_runtime.BackupError, "offline recovery"):
+                with backup_runtime.guarded_runtime(self.root, exclusive):
+                    self.fail("unresolved restore allowed database access")
+        marker.unlink()
+        with backup_runtime.guarded_runtime(self.root, False):
+            self.assertFalse(marker.exists())
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
