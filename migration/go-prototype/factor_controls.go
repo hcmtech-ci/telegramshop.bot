@@ -195,5 +195,10 @@ func (s securityStore) factorChange(ctx context.Context, token, operation, passw
 	if err := securityEvent(ctx, tx, a.ID, action, now); err != nil {
 		return factorResult{}, err
 	}
+	if operation == "reauthenticate" {
+		if err := securityEvent(ctx, tx, a.ID, financeReauthEvent(result.Token), now); err != nil {
+			return factorResult{}, err
+		}
+	}
 	return result, tx.Commit()
 }

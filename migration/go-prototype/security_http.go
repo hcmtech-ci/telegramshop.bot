@@ -104,7 +104,11 @@ func securityAPI(store securityStore, origin string, trusted map[netip.Addr]bool
 	for _, perm := range []string{"owner", "customers", "security"} {
 		protect(perm, perm == "security", func(w http.ResponseWriter, r *http.Request, token string, actor securityActor) {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]bool{"enrollment_required": actor.Required && !actor.Factor})
+			payload := map[string]any{"enrollment_required": actor.Required && !actor.Factor}
+			if perm == "security" {
+				payload["csrf"] = csrfValue(token)
+			}
+			_ = json.NewEncoder(w).Encode(payload)
 		})
 	}
 	mux.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {

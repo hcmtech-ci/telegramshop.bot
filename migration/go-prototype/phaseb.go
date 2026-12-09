@@ -145,6 +145,10 @@ func verifyBackup(key, token string, expectedSchemas map[string]string) error {
 }
 
 func inspectBackup(key, token string, expectedSchemas map[string]string, stage string) error {
+	return readBackup(key, token, expectedSchemas, stage, nil)
+}
+
+func readBackup(key, token string, expectedSchemas map[string]string, stage string, actual map[string]string) error {
 	payload, err := openFernet(key, token, archiveLimit)
 	if err != nil {
 		return err
@@ -171,7 +175,7 @@ func inspectBackup(key, token string, expectedSchemas map[string]string, stage s
 	raw, err := io.ReadAll(io.LimitReader(reader, 8193))
 	reader.Close()
 	var m backupMetadata
-	if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &m) != nil || m.Format != 1 || len(m.Databases) != 2 || len(expectedSchemas) != 2 {
+	if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &m) != nil || m.Format != 1 || len(m.Databases) != 2 || (actual == nil && len(expectedSchemas) != 2) {
 		return errInvalid
 	}
 	if m.Kind != "interval" && m.Kind != "daily" && m.Kind != "pre-restore" {
@@ -183,8 +187,11 @@ func inspectBackup(key, token string, expectedSchemas map[string]string, stage s
 	for _, name := range []string{"shop.sqlite3", "admin.sqlite3"} {
 		f := files[name]
 		record, ok := m.Databases[name]
-		if f == nil || f.UncompressedSize64 > snapshotLimit || !ok || len(record.Schema) != 64 || record.Schema != expectedSchemas[name] {
+		if f == nil || f.UncompressedSize64 > snapshotLimit || !ok || len(record.Schema) != 64 || (expectedSchemas != nil && record.Schema != expectedSchemas[name]) {
 			return errInvalid
+		}
+		if actual != nil {
+			actual[name] = record.Schema
 		}
 		reader, err := f.Open()
 		if err != nil {

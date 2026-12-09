@@ -124,7 +124,19 @@ func restoreTransaction(ctx context.Context, live, key, token string, expected m
 		return err
 	}
 	defer os.RemoveAll(stage)
-	if err := inspectBackup(key, token, expected, stage); err != nil {
+	archivePair, err := stageRegisteredBackup(ctx, stage, key, token, expected)
+	if err != nil {
+		return err
+	}
+	livePair, err := registeredPair(ctx, live, true)
+	if err != nil {
+		return err
+	}
+	if exact {
+		if !reflect.DeepEqual(archivePair, livePair) {
+			return errors.New("pre-restore backup schema differs from live recovery pair")
+		}
+	} else if err := advanceStagedPair(ctx, stage, archivePair, livePair); err != nil {
 		return err
 	}
 	if err := validatePair(ctx, live, stage); err != nil {

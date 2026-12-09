@@ -21,6 +21,7 @@ type restoreOperation struct {
 	ID                 string
 	Incoming, Rollback string
 	Before, After      pairEvidence
+	TargetVersions     [2]int
 	Result             string
 }
 
@@ -95,19 +96,8 @@ func verifyRestoreArchive(ctx context.Context, live, key, token string, schemas 
 		return pairEvidence{}, err
 	}
 	defer os.RemoveAll(stage)
-	if err := inspectBackup(key, token, schemas, stage); err != nil {
+	if _, err := stageRegisteredBackup(ctx, stage, key, token, schemas); err != nil {
 		return pairEvidence{}, err
-	}
-	for _, name := range databaseNames {
-		db, err := sql.Open("sqlite", sqliteURI(filepath.Join(stage, name), "ro"))
-		if err != nil {
-			return pairEvidence{}, err
-		}
-		rows, err := catalog(ctx, db, "main")
-		db.Close()
-		if err != nil || schemaFingerprint(rows) != schemas[name] {
-			return pairEvidence{}, errInvalid
-		}
 	}
 	return directoryEvidence(ctx, stage, "ro")
 }
@@ -117,15 +107,20 @@ func runJournaledRestore(ctx context.Context, live, key, token, rollback string,
 		return err
 	}
 	if _, err := verifyRestoreArchive(ctx, live, key, token, schemas); err != nil {
-		return errors.New("intended restore archive could not be verified")
+		return fmt.Errorf("intended restore archive could not be verified: %w", err)
 	}
+	livePair, err := registeredPair(ctx, live, true)
+	if err != nil {
+		return err
+	}
+	liveSchemas := pairFingerprints(livePair)
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return err
 	}
-	op := restoreOperation{Version: 1, ID: hex.EncodeToString(id[:]), Incoming: hashText(token)}
-	err := restoreTransaction(ctx, live, key, token, schemas, func() error {
-		if err := writePreRestore(ctx, live, rollback, key, schemas); err != nil {
+	op := restoreOperation{Version: 2, ID: hex.EncodeToString(id[:]), Incoming: hashText(token), TargetVersions: [2]int{livePair["shop.sqlite3"].version, livePair["admin.sqlite3"].version}}
+	err = restoreTransaction(ctx, live, key, token, schemas, func() error {
+		if err := writePreRestore(ctx, live, rollback, key, liveSchemas); err != nil {
 			return err
 		}
 		old, err := readLimited(rollback, archiveLimit)
@@ -133,7 +128,7 @@ func runJournaledRestore(ctx context.Context, live, key, token, rollback string,
 			return err
 		}
 		op.Rollback = hashText(string(old))
-		op.Before, err = verifyRestoreArchive(ctx, live, key, string(old), schemas)
+		op.Before, err = verifyRestoreArchive(ctx, live, key, string(old), liveSchemas)
 		if err != nil {
 			return err
 		}
@@ -219,7 +214,7 @@ func reconcileWithHook(ctx context.Context, dir, key, incoming, rollback string,
 	}
 	payload, err := openFernet(key, string(record), 8192)
 	var op restoreOperation
-	if err != nil || json.Unmarshal(payload, &op) != nil || op.Version != 1 || len(op.ID) != 32 || op.Before[0] == "" || op.Before[1] == "" {
+	if err != nil || json.Unmarshal(payload, &op) != nil || (op.Version != 1 && op.Version != 2) || len(op.ID) != 32 || op.Before[0] == "" || op.Before[1] == "" {
 		return "unresolved", errors.New("restore journal authentication failed; verify recovery key and journal")
 	}
 	if _, err := hex.DecodeString(op.ID); err != nil {
@@ -239,11 +234,10 @@ func reconcileWithHook(ctx context.Context, dir, key, incoming, rollback string,
 	if hashText(incoming) != op.Incoming || hashText(rollback) != op.Rollback {
 		return op.ID + " unresolved", errors.New("supply the exact intended restore archive and encrypted pre-restore backup")
 	}
-	schemas := map[string]string{"shop.sqlite3": pythonShopSchema, "admin.sqlite3": pythonAdminSchema}
-	if _, err := verifyRestoreArchive(ctx, dir, key, incoming, schemas); err != nil {
+	if _, err := verifyRestoreArchive(ctx, dir, key, incoming, nil); err != nil {
 		return op.ID + " unresolved", errors.New("intended restore archive could not be verified")
 	}
-	before, err := verifyRestoreArchive(ctx, dir, key, rollback, schemas)
+	before, err := verifyRestoreArchive(ctx, dir, key, rollback, nil)
 	if err != nil || before != op.Before {
 		return op.ID + " unresolved", errors.New("pre-restore backup could not be verified")
 	}
@@ -257,6 +251,10 @@ func reconcileWithHook(ctx context.Context, dir, key, incoming, rollback string,
 	actual, err := directoryEvidence(ctx, dir, mode)
 	if err != nil {
 		return op.ID + " unresolved", errors.New("database evidence unavailable; keep services stopped and inspect SQLite journals")
+	}
+	current, err := registeredPair(ctx, dir, false)
+	if err != nil || (op.Version == 2 && op.TargetVersions != [2]int{current["shop.sqlite3"].version, current["admin.sqlite3"].version}) {
+		return op.ID + " ambiguous", errors.New("live schema versions do not match the recorded restore pair")
 	}
 	status := op.classify(actual)
 	if status == "unchanged" && (op.Result == "committed" || op.Result == "rolled-back") {
@@ -272,7 +270,7 @@ func reconcileWithHook(ctx context.Context, dir, key, incoming, rollback string,
 		if !confirm("roll back both recognized databases for operation " + op.ID) {
 			return op.ID + " partial; rollback cancelled", nil
 		}
-		if err := restoreTransaction(ctx, dir, key, rollback, schemas, nil, betweenDatabases, nil, true, func(conn *sql.Conn) error {
+		if err := restoreTransaction(ctx, dir, key, rollback, nil, nil, betweenDatabases, nil, true, func(conn *sql.Conn) error {
 			return matchRestoreEvidence(ctx, conn, actual)
 		}, func(conn *sql.Conn) error {
 			return matchRestoreEvidence(ctx, conn, op.Before)

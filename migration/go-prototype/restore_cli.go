@@ -50,11 +50,10 @@ func restoreCLI(command string, args []string) error {
 		return errors.New("intended archive could not be read; preserve any existing restore marker")
 	}
 	if command == "restore-start" {
-		if !confirm("activate the requested restore") {
+		if !confirm("replace both databases with the requested backup; transactions and financial records created after that backup may be lost") {
 			return errors.New("restore cancelled")
 		}
-		schemas := map[string]string{"shop.sqlite3": pythonShopSchema, "admin.sqlite3": pythonAdminSchema}
-		return runJournaledRestore(ctx, dir, key, string(incoming), args[2], schemas, nil, nil)
+		return runJournaledRestore(ctx, dir, key, string(incoming), args[2], nil, nil, nil)
 	}
 	rollback, err := readLimited(args[2], archiveLimit)
 	if err != nil {

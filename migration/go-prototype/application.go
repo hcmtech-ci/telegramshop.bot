@@ -18,10 +18,19 @@ import (
 type appConfig struct {
 	addr, origin, adminPath, shopPath, key string
 	trusted                                map[netip.Addr]bool
+	finance                                *sql.DB
+	financeEnabled                         bool
+	botToken                               string
+	provision                              provisionRemote
+	renewal                                renewalRemote
 }
 
 func readAppConfig(get func(string) string) (appConfig, error) {
 	c := appConfig{addr: get("GO_ADMIN_BIND"), origin: get("ADMIN_WEB_ORIGIN"), adminPath: get("ADMIN_DB_PATH"), shopPath: get("DB_PATH"), key: get("FERNET_KEY"), trusted: map[netip.Addr]bool{}}
+	c.financeEnabled = get("GO_ENABLE_FINANCE") == "1"
+	if c.financeEnabled {
+		c.botToken = get("BOT_TOKEN")
+	}
 	if c.addr == "" {
 		c.addr = "127.0.0.1:8099"
 	}
@@ -63,6 +72,13 @@ func applicationRouter(store securityStore, config appConfig, clock func() time.
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.Handle("/", securityAPI(store, config.origin, config.trusted, clock, notify...))
+	if config.finance != nil {
+		finance := financeStore{config.finance, store}
+		mountFinance(mux, finance, config.origin, clock, config.provision, config.renewal)
+		if config.botToken != "" {
+			mountCustomerFinance(mux, finance, config.botToken, clock)
+		}
+	}
 	return mux
 }
 
@@ -92,6 +108,26 @@ func runApplication() error {
 	}
 	if err := migratePythonBaseline(ctx, db, pythonAdminSchema); err != nil {
 		return err
+	}
+	if config.financeEnabled {
+		if filepath.Base(config.shopPath) != "shop.sqlite3" || filepath.Base(config.adminPath) != "admin.sqlite3" {
+			return errors.New("finance requires the canonical restore database filenames")
+		}
+		shop, err := sql.Open("sqlite", sqliteURI(config.shopPath, "rw")+"&_pragma=busy_timeout(3000)")
+		if err != nil {
+			return err
+		}
+		defer shop.Close()
+		if err := migrateProvisioning(ctx, shop); err != nil {
+			return err
+		}
+		if err := recoverInterruptedProvisioning(ctx, shop, time.Now()); err != nil {
+			return err
+		}
+		if err := recoverInterruptedRenewals(ctx, shop); err != nil {
+			return err
+		}
+		config.finance = shop
 	}
 	return serve(config.addr, applicationRouter(securityStore{db, config.key}, config, time.Now))
 }

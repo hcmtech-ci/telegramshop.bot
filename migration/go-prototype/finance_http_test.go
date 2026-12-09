@@ -1,0 +1,188 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestFinanceRoutes(t *testing.T) {
+	_, dir := copyFixture(t)
+	open := func(name string) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", sqliteURI(filepath.Join(dir, name), "rw")+"&_txlock=immediate")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	shop, admin := open("shop.sqlite3"), open("admin.sqlite3")
+	ctx := context.Background()
+	if err := migrateProvisioning(ctx, shop); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	const origin = "https://fixture.example.test"
+	const fakeBot = "mock-fixture-bot-token"
+	provider := &mockProvision{result: remoteSucceeded}
+	renewal := &mockRenewal{outcome: remoteSucceeded, before: renewalEvidence{"fixture-client", renewalSnapshot{Quota: 30 << 30, Expiry: now.UnixMilli() + dayMS, Up: 16, Down: 32}}}
+	handler := applicationRouter(securityStore{admin, ""}, appConfig{origin: origin, finance: shop, botToken: fakeBot, provision: provider, renewal: renewal}, func() time.Time { return now })
+	call := func(method, path, from string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, origin+path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", from)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		return out
+	}
+	path := "/api/finance/wallet/41"
+	if call("GET", path, origin, nil, nil).Code != 401 {
+		t.Fatal("unauthenticated read")
+	}
+	password := "fixture-only-owner"
+	login := call("POST", "/login", origin, url.Values{"username": {"fixture-owner"}, "password": {password}}, nil)
+	cookies := login.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal(login.Code)
+	}
+	cookie := cookies[0]
+	csrf := func(c *http.Cookie) string {
+		res := call("GET", "/api/security", origin, nil, c)
+		var body struct{ CSRF string }
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &body) != nil || body.CSRF == "" {
+			t.Fatal("missing session CSRF")
+		}
+		return body.CSRF
+	}
+	form := url.Values{"csrf": {csrf(cookie)}, "delta_mmk": {"50"}, "idempotency_key": {"fixture-adjust"}, "reason": {"fixture adjustment"}}
+	if res := call("POST", path, origin, form, cookie); res.Code != 403 {
+		t.Fatal("bypassed step-up", res.Code)
+	}
+	step := call("POST", "/api/security/reauthenticate", origin, url.Values{"csrf": {form.Get("csrf")}, "password": {password}}, cookie)
+	cookies = step.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal(step.Code)
+	}
+	cookie = cookies[0]
+	form.Set("csrf", csrf(cookie))
+	if call("POST", path, "https://untrusted.test", form, cookie).Code != 403 || call("POST", path, origin, url.Values{}, cookie).Code != 403 {
+		t.Fatal("cross-origin or missing CSRF accepted")
+	}
+	for i := 0; i < 2; i++ {
+		if res := call("POST", path, origin, form, cookie); res.Code != 204 {
+			t.Fatal(res.Code, res.Body.String())
+		}
+	}
+	if balance, err := walletBalance(ctx, shop, 41); err != nil || balance != 6050 {
+		t.Fatal(balance, err)
+	}
+	if res := call("POST", "/api/finance/topups/1", origin, nil, nil); res.Code != 401 {
+		t.Fatal("direct unauthorized top-up", res.Code)
+	}
+	customerCall := func(method, path string, user int64, form url.Values, stale bool) *httptest.ResponseRecorder {
+		stamp := now
+		if stale {
+			stamp = stamp.Add(-10 * time.Minute)
+		}
+		fields := url.Values{"auth_date": {strconv.FormatInt(stamp.Unix(), 10)}, "user": {fmt.Sprintf(`{"id":%d}`, user)}}
+		k := hmac.New(sha256.New, []byte("WebAppData"))
+		k.Write([]byte(fakeBot))
+		sig := hmac.New(sha256.New, k.Sum(nil))
+		sig.Write([]byte("auth_date=" + fields.Get("auth_date") + "\nuser=" + fields.Get("user")))
+		fields.Set("hash", hex.EncodeToString(sig.Sum(nil)))
+		req := httptest.NewRequest(method, origin+path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("X-Telegram-Init-Data", fields.Encode())
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	if customerCall("GET", "/api/customer/wallet", 41, nil, true).Code != 401 {
+		t.Fatal("stale Telegram session accepted")
+	}
+	if call("GET", "/api/customer/wallet", origin, nil, nil).Code != 401 {
+		t.Fatal("missing Telegram session accepted")
+	}
+	checkout := url.Values{"plan_id": {"9"}, "price_mmk": {"3000"}, "idempotency_key": {"fixture-order"}, "user_id": {"99"}}
+	res := customerCall("POST", "/api/customer/checkout", 41, checkout, false)
+	var result map[string]string
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &result) != nil || result["order_id"] == "" {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	order := result["order_id"]
+	adminOrder := "/api/finance/orders/" + order
+	orderAction := url.Values{"csrf": {form.Get("csrf")}, "decision": {"provision"}, "panel_id": {"7"}, "inbound_id": {"13"}}
+	if call("POST", adminOrder, origin, orderAction, cookie).Code != 204 {
+		t.Fatal("order not claimed by Admin")
+	}
+	if customerCall("GET", "/api/customer/keys/order/"+order, 41, nil, false).Code != 404 {
+		t.Fatal("unsettled key exposed")
+	}
+	orderAction.Set("decision", "reconcile")
+	if call("POST", adminOrder, origin, orderAction, cookie).Code != 204 {
+		t.Fatal("order not reconciled by Admin")
+	}
+	if res := customerCall("GET", "/api/customer/keys/order/"+order, 41, nil, false); res.Code != 200 || !strings.Contains(res.Body.String(), "vless://synthetic") {
+		t.Fatal("key not available to owner", res.Code)
+	}
+	if customerCall("GET", "/api/customer/keys/order/"+order, 99, nil, false).Code != 404 || customerCall("GET", "/api/customer/orders/"+order, 99, nil, false).Code != 404 {
+		t.Fatal("different customer accessed key or order")
+	}
+	var renewalID int64
+	if err := shop.QueryRow("SELECT id FROM key_renewals WHERE user_id=41").Scan(&renewalID); err != nil {
+		t.Fatal(err)
+	}
+	renewalAction := url.Values{"csrf": {form.Get("csrf")}, "decision": {"approve"}, "data_policy": {"keep"}, "time_policy": {"add"}}
+	renewalPath := fmt.Sprintf("/api/finance/renewals/%d", renewalID)
+	if call("POST", renewalPath, origin, renewalAction, cookie).Code != 204 {
+		t.Fatal("renewal not reserved")
+	}
+	renewalAction.Set("decision", "reconcile")
+	if call("POST", renewalPath, origin, renewalAction, cookie).Code != 204 {
+		t.Fatal("renewal not reconciled")
+	}
+	if amount, err := walletBalance(ctx, shop, 41); err != nil || amount != 50 {
+		t.Fatal(amount, err)
+	}
+	var attempted string
+	first := financialDispatcher{store: shop, send: func(_ context.Context, n financialNotice) error {
+		attempted = n.ID
+		return errors.New("mock unavailable")
+	}}
+	if err := first.drain(ctx, now); err == nil || attempted == "" {
+		t.Fatal("failed notification was lost", err)
+	}
+	sent := map[string]int{}
+	second := financialDispatcher{store: open("shop.sqlite3"), send: func(_ context.Context, n financialNotice) error {
+		if n.Customer != 41 {
+			t.Fatal("wrong notice recipient", n.Customer)
+		}
+		sent[n.ID]++
+		return nil
+	}}
+	for i := 0; i < 2; i++ {
+		if err := second.drain(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sent) != 2 || sent[attempted] != 1 {
+		t.Fatal("notification recovery mismatch", sent)
+	}
+}

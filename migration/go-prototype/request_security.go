@@ -17,10 +17,13 @@ func validCSRF(session, supplied string) bool {
 	if session == "" || len(supplied) != 64 {
 		return false
 	}
+	return hmac.Equal([]byte(supplied), []byte(csrfValue(session)))
+}
+
+func csrfValue(session string) string {
 	mac := hmac.New(sha256.New, []byte(session))
 	mac.Write([]byte("shop-settings-write-v1"))
-	expected := hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(supplied), []byte(expected))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 func clientIP(r *http.Request, trusted map[netip.Addr]bool) netip.Addr {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
