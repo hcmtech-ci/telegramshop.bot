@@ -37,6 +37,31 @@ func copyFixture(t *testing.T) (string, string) {
 	}
 	return source, dest
 }
+
+func restoreFixtureFromPythonArchive(t *testing.T, source, dest string) {
+	t.Helper()
+	var fixture struct {
+		Key       string            `json:"key"`
+		BackupKey string            `json:"backup_key"`
+		Schemas   map[string]string `json:"schemas"`
+	}
+	metadata, err := os.ReadFile(filepath.Join(source, "phaseb.json"))
+	if err != nil || json.Unmarshal(metadata, &fixture) != nil || fixture.BackupKey == "" || len(fixture.Schemas) != 2 {
+		t.Fatal("synthetic backup fixture metadata unavailable")
+	}
+	archive, err := os.ReadFile(filepath.Join(source, "backup.enc"))
+	if err != nil {
+		t.Fatal("synthetic backup fixture unavailable")
+	}
+	for _, name := range databaseNames {
+		if err := os.Remove(filepath.Join(dest, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := readBackup(fixture.BackupKey, string(archive), fixture.Schemas, dest, nil); err != nil {
+		t.Fatal("could not restore clean synthetic fixture", err)
+	}
+}
 func TestHTTPAuthentication(t *testing.T) {
 	_, dir := copyFixture(t)
 	db, err := sql.Open("sqlite", sqliteURI(filepath.Join(dir, "admin.sqlite3"), "rw")+"&_txlock=immediate&_pragma=foreign_keys(1)")

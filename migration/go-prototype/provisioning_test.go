@@ -25,7 +25,7 @@ func (m *mockProvision) Reconcile(_ context.Context, op provisionOperation) (pro
 	if op.ID != m.seen.ID || op.ClientID != m.seen.ClientID {
 		return remoteUnknown, issuedClient{}
 	}
-	return m.result, issuedClient{ID: op.ClientID, Email: "fixture-issued", URI: "vless://synthetic"}
+	return m.result, issuedClient{ID: op.ClientID, Email: op.Email, SubID: op.SubID, URI: "vless://synthetic", QuotaBytes: op.QuotaBytes, ExpiryMS: op.ExpiryMS, DeviceLimit: op.DeviceLimit}
 }
 
 func TestCheckoutAndReconciliation(t *testing.T) {
@@ -41,10 +41,7 @@ func TestCheckoutAndReconciliation(t *testing.T) {
 	}
 	defer admin.Close()
 	ctx, now := context.Background(), time.Now()
-	if err := migrateProvisioning(ctx, shop); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateProvisioning(ctx, shop); err != nil {
+	if err := migrateProvisioningTargets(ctx, shop); err != nil {
 		t.Fatal(err)
 	}
 	s := financeStore{shop, securityStore{admin, ""}}

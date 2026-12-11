@@ -59,11 +59,14 @@ async def settings(request):
         raise web.HTTPNotFound()
     config = await asyncio.to_thread(store.monitoring_row, panel_id)
     values = {field: config[field] for field in (
-        "endpoint", "alerts_enabled", "cpu_limit", "memory_limit", "disk_limit", "cooldown_minutes", "version",
+        "endpoint", "alerts_enabled", "cpu_limit", "memory_limit", "disk_limit", "cooldown_minutes",
+        "poll_interval_sec", "version",
+        "failure_threshold",
     )} if config else {
         "endpoint": "", "alerts_enabled": 0, "cpu_limit": store.CPU_DEFAULT,
         "memory_limit": store.MEMORY_DEFAULT, "disk_limit": store.DISK_DEFAULT,
-        "cooldown_minutes": store.COOLDOWN_DEFAULT, "version": 0,
+        "cooldown_minutes": store.COOLDOWN_DEFAULT, "poll_interval_sec": store.POLL_INTERVAL_DEFAULT,
+        "failure_threshold": store.FAILURE_THRESHOLD_DEFAULT, "version": 0,
     }
     base = f"/panels/{panel_id}/monitoring"
     token = csrf_input(request)
@@ -77,6 +80,10 @@ async def settings(request):
                                         ("memory_limit", "RAM သတိပေးအဆင့် (%)"), ("disk_limit", "Disk သတိပေးအဆင့် (%)")))
     cooldown = input_field(values, "cooldown_minutes", "ထပ်မံ သတိပေးရန် ကြာချိန် (မိနစ်)",
                            'type="number" required min="5" max="1440"')
+    poll_interval = input_field(values, "poll_interval_sec", "တိုင်းတာမှု စစ်ဆေးရန် ကြားကာလ (စက္ကန့်)",
+                                'type="number" required min="15" max="25"')
+    failure_threshold = input_field(values, "failure_threshold", "သတိပေးမီ ဆက်တိုက် မအောင်မြင်မှုများ",
+                                    'type="number" required min="1" max="10"')
     actions = f"""<div class="actions">
 <form method="post" action="{base}/test">{token}<button>သိမ်းထားသည့် URL စစ်ရန်</button></form>
 <details><summary>စောင့်ကြည့်မှု ဖယ်ရန်</summary>
@@ -90,7 +97,7 @@ async def settings(request):
 <label>Agent token {password}</label>
 <p>စောင့်ကြည့်မှု ထည့်ရာတွင် သို့မဟုတ် URL ပြောင်းရာတွင် token ထည့်ပါ။ သိမ်းထားသည့် token ကို ဆက်သုံးရန် ကွက်လပ်ထားပါ။</p>
 <label class="check"><input type="checkbox" name="alerts_enabled" value="1" {checked}> Owner ကို Telegram မှ သတိပေးရန်</label>
-{limits}{cooldown}
+{limits}{cooldown}{failure_threshold}{poll_interval}
 <div><button class="primary">စောင့်ကြည့်မှု ဆက်တင် သိမ်းရန်</button></div></form></section>
 {actions}""")
 
@@ -132,6 +139,8 @@ async def change(request):
             numeric_setting(form, "memory_limit", 1, 100),
             numeric_setting(form, "disk_limit", 1, 100),
             numeric_setting(form, "cooldown_minutes", 5, 1440),
+            numeric_setting(form, "poll_interval_sec", 15, 25),
+            numeric_setting(form, "failure_threshold", 1, 10),
         )
         if new_token:
             digest = hashlib.sha256(new_token.encode("ascii")).hexdigest()

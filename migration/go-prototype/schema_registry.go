@@ -10,6 +10,10 @@ import (
 
 const financeShopSchema = "979ddd9b3e47a8636c7d8d88938bcdff3e33f80e16f9a69c40dfb9a2b7d1ab24"
 const provisioningShopSchema = "9c9fc05f07469dde6db1b06a221096f5681a6a1ce6e416d4b8e65c3fda1f9e80"
+const panelShopSchema = "6ae62c2a329e408c3e32fc757489ae9a226a5970f5a6e68693aee51d026ee25d"
+const provisioningTargetShopSchema = "bbe73fd9c159f2b52949307969dcee244009b801ec8f635ae124bd443ed3e7e8"
+const panelMonitoringShopSchema = "77b73be7781a42afab4d82ef551c92866e413274090057801371cd52bfbe7f5e"
+const panelAlertShopSchema = "b82ca3396c6c81b5e1f57d2cd8c91335d2a68a40d64a493df892c066fac815bf"
 
 type schemaVersion struct {
 	version     int
@@ -17,7 +21,7 @@ type schemaVersion struct {
 }
 
 var supportedSchemas = map[string][]string{
-	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema},
+	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema},
 	"admin.sqlite3": {pythonAdminSchema, pythonAdminSchema},
 }
 
@@ -88,7 +92,13 @@ func advanceStagedPair(ctx context.Context, stage string, from, target map[strin
 		if err != nil {
 			return err
 		}
-		if target[name].version == 3 {
+		if target[name].version == 7 {
+			err = migratePanelMonitoring(ctx, db)
+		} else if target[name].version == 6 {
+			err = migratePanelMonitoringV6(ctx, db)
+		} else if target[name].version == 4 {
+			err = migratePanelAuth(ctx, db)
+		} else if target[name].version == 3 {
 			err = migrateProvisioning(ctx, db)
 		} else if target[name].version == 2 {
 			err = migrateFinance(ctx, db)

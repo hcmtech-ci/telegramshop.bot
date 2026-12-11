@@ -23,6 +23,12 @@ type appConfig struct {
 	botToken                               string
 	provision                              provisionRemote
 	renewal                                renewalRemote
+	panelPrivate                           []netip.Prefix
+	panelConnect                           func(panelAccess) (*xuiClient, error)
+	panelStore                             panelStore
+	panelCache                             *panelReadCache
+	monitors                               *monitorReads
+	targetValidator                        targetValidator
 }
 
 func readAppConfig(get func(string) string) (appConfig, error) {
@@ -30,6 +36,15 @@ func readAppConfig(get func(string) string) (appConfig, error) {
 	c.financeEnabled = get("GO_ENABLE_FINANCE") == "1"
 	if c.financeEnabled {
 		c.botToken = get("BOT_TOKEN")
+		if raw := get("GO_PANEL_PRIVATE_CIDRS"); raw != "" {
+			for _, entry := range strings.Split(raw, ",") {
+				p, err := netip.ParsePrefix(strings.TrimSpace(entry))
+				if err != nil || p != p.Masked() || !p.Addr().IsPrivate() {
+					return c, errors.New("GO_PANEL_PRIVATE_CIDRS must contain private network prefixes")
+				}
+				c.panelPrivate = append(c.panelPrivate, p)
+			}
+		}
 	}
 	if c.addr == "" {
 		c.addr = "127.0.0.1:8099"
@@ -74,9 +89,38 @@ func applicationRouter(store securityStore, config appConfig, clock func() time.
 	mux.Handle("/", securityAPI(store, config.origin, config.trusted, clock, notify...))
 	if config.finance != nil {
 		finance := financeStore{config.finance, store}
-		mountFinance(mux, finance, config.origin, clock, config.provision, config.renewal)
+		connect := config.panelConnect
+		if connect == nil {
+			connect = newXUIClient
+		}
+		panels := config.panelStore
+		if panels.db == nil {
+			panels = panelStore{db: config.finance, key: store.key, private: config.panelPrivate, connect: connect}
+		}
+		cache := config.panelCache
+		if cache == nil {
+			cache = &panelReadCache{clients: map[int64]cachedPanelClient{}}
+		}
+		monitors := config.monitors
+		if monitors == nil {
+			monitors = &monitorReads{cache: map[int64]cachedMonitor{}, slots: make(chan struct{}, 4)}
+		}
+		provision := config.provision
+		if provision == nil {
+			provision = xuiProvision{panels, cache}
+		}
+		renewal := config.renewal
+		if renewal == nil {
+			renewal = xuiRenewal{panels, cache}
+		}
+		mountFinance(mux, finance, config.origin, clock, provision, renewal)
+		mountPanels(mux, store, panels, cache, monitors, clock, config.origin)
 		if config.botToken != "" {
-			mountCustomerFinance(mux, finance, config.botToken, clock)
+			validator := config.targetValidator
+			if validator == nil {
+				validator, _ = provision.(targetValidator)
+			}
+			mountCustomerFinance(mux, finance, config.botToken, clock, panels, cache, validator)
 		}
 	}
 	return mux
@@ -118,7 +162,7 @@ func runApplication() error {
 			return err
 		}
 		defer shop.Close()
-		if err := migrateProvisioning(ctx, shop); err != nil {
+		if err := migratePanelMonitoring(ctx, shop); err != nil {
 			return err
 		}
 		if err := recoverInterruptedProvisioning(ctx, shop, time.Now()); err != nil {
@@ -128,6 +172,18 @@ func runApplication() error {
 			return err
 		}
 		config.finance = shop
+		connect := config.panelConnect
+		if connect == nil {
+			connect = newXUIClient
+		}
+		config.panelStore = panelStore{db: shop, key: config.key, private: config.panelPrivate, connect: connect}
+		config.panelCache = &panelReadCache{clients: map[int64]cachedPanelClient{}}
+		config.monitors = &monitorReads{cache: map[int64]cachedMonitor{}, slots: make(chan struct{}, 2)}
+	}
+	if config.financeEnabled {
+		worker := monitoringWorker{shop: config.finance, admin: db, panels: config.panelStore, panelCache: config.panelCache,
+			monitors: config.monitors, botToken: config.botToken, now: time.Now}
+		return serveWithBackground(config.addr, applicationRouter(securityStore{db, config.key}, config, time.Now), worker.run)
 	}
 	return serve(config.addr, applicationRouter(securityStore{db, config.key}, config, time.Now))
 }

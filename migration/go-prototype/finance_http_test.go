@@ -32,7 +32,7 @@ func TestFinanceRoutes(t *testing.T) {
 	}
 	shop, admin := open("shop.sqlite3"), open("admin.sqlite3")
 	ctx := context.Background()
-	if err := migrateProvisioning(ctx, shop); err != nil {
+	if err := migrateProvisioningTargets(ctx, shop); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -40,7 +40,14 @@ func TestFinanceRoutes(t *testing.T) {
 	const fakeBot = "mock-fixture-bot-token"
 	provider := &mockProvision{result: remoteSucceeded}
 	renewal := &mockRenewal{outcome: remoteSucceeded, before: renewalEvidence{"fixture-client", renewalSnapshot{Quota: 30 << 30, Expiry: now.UnixMilli() + dayMS, Up: 16, Down: 32}}}
-	handler := applicationRouter(securityStore{admin, ""}, appConfig{origin: origin, finance: shop, botToken: fakeBot, provision: provider, renewal: renewal}, func() time.Time { return now })
+	var fixturePanelID int64
+	handler := applicationRouter(securityStore{admin, ""}, appConfig{origin: origin, finance: shop, botToken: fakeBot, provision: provider, renewal: renewal,
+		targetValidator: targetValidatorFunc(func(_ context.Context, panel, inbound int64) error {
+			if panel == fixturePanelID && inbound == 13 {
+				return nil
+			}
+			return errInvalid
+		})}, func() time.Time { return now })
 	call := func(method, path, from string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, origin+path, strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -63,6 +70,21 @@ func TestFinanceRoutes(t *testing.T) {
 		t.Fatal(login.Code)
 	}
 	cookie := cookies[0]
+	if call("GET", "/api/panels", origin, nil, nil).Code != 401 {
+		t.Fatal("unauthorized panel catalog")
+	}
+	panelInsert, err := shop.Exec(`INSERT INTO panels(name,base_url,username,password_enc,share_host,created,enabled) VALUES('Fixture second panel','https://private.example.test','fixture-management-user','fixture-encrypted-secret','vpn.example.test','fixture',1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixturePanelID, err = panelInsert.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	panels := call("GET", "/api/panels", origin, nil, cookie)
+	if panels.Code != 200 || !strings.Contains(panels.Body.String(), "Fixture second panel") || strings.Contains(panels.Body.String(), "fixture-encrypted-secret") || strings.Contains(panels.Body.String(), "fixture-management-user") {
+		t.Fatal("panel catalog access or redaction failed")
+	}
 	csrf := func(c *http.Cookie) string {
 		res := call("GET", "/api/security", origin, nil, c)
 		var body struct{ CSRF string }
@@ -120,17 +142,50 @@ func TestFinanceRoutes(t *testing.T) {
 	if call("GET", "/api/customer/wallet", origin, nil, nil).Code != 401 {
 		t.Fatal("missing Telegram session accepted")
 	}
-	checkout := url.Values{"plan_id": {"9"}, "price_mmk": {"3000"}, "idempotency_key": {"fixture-order"}, "user_id": {"99"}}
+	checkout := url.Values{"plan_id": {"9"}, "price_mmk": {"3000"}, "idempotency_key": {"fixture-order"}, "user_id": {"99"},
+		"panel_id": {strconv.FormatInt(fixturePanelID, 10)}, "inbound_id": {"13"}}
 	res := customerCall("POST", "/api/customer/checkout", 41, checkout, false)
 	var result map[string]string
 	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &result) != nil || result["order_id"] == "" {
 		t.Fatal(res.Code, res.Body.String())
 	}
 	order := result["order_id"]
+	badTarget := url.Values{}
+	for key, values := range checkout {
+		badTarget[key] = append([]string(nil), values...)
+	}
+	badTarget.Set("idempotency_key", "unsupported-panel")
+	badTarget.Set("panel_id", "999")
+	if rejected := customerCall("POST", "/api/customer/checkout", 41, badTarget, false); rejected.Code != 400 {
+		t.Fatal("unsupported target was not rejected before reservation", rejected.Code)
+	}
+	var balanceAfterReservation, balanceAfterRejected int64
+	if err := shop.QueryRow(`SELECT balance FROM users WHERE id=41`).Scan(&balanceAfterReservation); err != nil {
+		t.Fatal(err)
+	}
+	badTarget.Set("idempotency_key", "unconfigured-inbound")
+	badTarget.Set("panel_id", strconv.FormatInt(fixturePanelID, 10))
+	badTarget.Set("inbound_id", "999")
+	if rejected := customerCall("POST", "/api/customer/checkout", 41, badTarget, false); rejected.Code != 400 {
+		t.Fatal("unsupported inbound was accepted", rejected.Code)
+	}
+	if err := shop.QueryRow(`SELECT balance FROM users WHERE id=41`).Scan(&balanceAfterRejected); err != nil || balanceAfterReservation != balanceAfterRejected {
+		t.Fatal("unsupported target reserved customer funds", balanceAfterReservation, balanceAfterRejected, err)
+	}
 	adminOrder := "/api/finance/orders/" + order
-	orderAction := url.Values{"csrf": {form.Get("csrf")}, "decision": {"provision"}, "panel_id": {"7"}, "inbound_id": {"13"}}
-	if call("POST", adminOrder, origin, orderAction, cookie).Code != 204 {
-		t.Fatal("order not claimed by Admin")
+	orderAction := url.Values{"csrf": {form.Get("csrf")}, "decision": {"provision"}, "panel_id": {strconv.FormatInt(fixturePanelID, 10)}, "inbound_id": {"13"}}
+	conflictingTarget := url.Values{}
+	for key, values := range orderAction {
+		conflictingTarget[key] = append([]string(nil), values...)
+	}
+	conflictingTarget.Set("panel_id", "7")
+	if conflict := call("POST", adminOrder, origin, conflictingTarget, cookie); conflict.Code != 409 {
+		t.Fatal("Admin changed the customer's reserved target", conflict.Code, conflict.Body.String())
+	}
+	if claimed := call("POST", adminOrder, origin, orderAction, cookie); claimed.Code != 204 {
+		var state, status string
+		_ = shop.QueryRow(`SELECT p.state,o.status FROM go_provisioning_operations p JOIN orders o ON o.id=p.order_id WHERE o.id=?`, order).Scan(&state, &status)
+		t.Fatal("order not claimed by Admin", claimed.Code, claimed.Body.String(), "provider calls", provider.creates, "state", state, "order status", status)
 	}
 	if customerCall("GET", "/api/customer/keys/order/"+order, 41, nil, false).Code != 404 {
 		t.Fatal("unsettled key exposed")

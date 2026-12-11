@@ -18,6 +18,12 @@ const provisioningDDL = `CREATE TABLE go_provisioning_operations (
     state TEXT NOT NULL CHECK(state IN ('reserved','working','unknown','completed','refunded')),
     updated_at TEXT NOT NULL);`
 
+// Stable remote payload identity and expiry survive a process restart between
+// reservation, the 3x-UI request, and local settlement.
+const provisioningTargetDDL = `ALTER TABLE go_provisioning_operations ADD COLUMN client_email TEXT NOT NULL DEFAULT '';
+ALTER TABLE go_provisioning_operations ADD COLUMN subscription_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE go_provisioning_operations ADD COLUMN target_expiry_ms INTEGER NOT NULL DEFAULT 0;`
+
 func migrateProvisioning(ctx context.Context, shop *sql.DB) error {
 	if err := migrateFinance(ctx, shop); err != nil {
 		return err
@@ -27,7 +33,7 @@ func migrateProvisioning(ctx context.Context, shop *sql.DB) error {
 		if err != nil {
 			return err
 		}
-		if version.version == 3 {
+		if version.version >= 3 {
 			return nil
 		}
 		if _, err := c.ExecContext(ctx, provisioningDDL+" PRAGMA user_version=3"); err != nil {
@@ -40,10 +46,39 @@ func migrateProvisioning(ctx context.Context, shop *sql.DB) error {
 	})
 }
 
+func migrateProvisioningTargets(ctx context.Context, shop *sql.DB) error {
+	if err := migratePanelAuth(ctx, shop); err != nil {
+		return err
+	}
+	return financeTransaction(ctx, shop, func(c *sql.Conn) error {
+		version, err := identifySchema(ctx, c, "shop.sqlite3")
+		if err != nil {
+			return err
+		}
+		if version.version >= 5 {
+			return nil
+		}
+		if version.version != 4 {
+			return errors.New("provisioning target migration requires shop schema 4")
+		}
+		if _, err := c.ExecContext(ctx, provisioningTargetDDL+" PRAGMA user_version=5"); err != nil {
+			return err
+		}
+		if _, err := identifySchema(ctx, c, "shop.sqlite3"); err != nil {
+			return err
+		}
+		return integrity(ctx, c, "main")
+	})
+}
+
 type provisionOperation struct {
 	ID, ClientID, State                   string
+	Customer                              int64
+	CustomerName                          string
+	Email, SubID                          string
 	OrderID, PanelID, InboundID           int64
 	QuotaBytes, ValidityDays, DeviceLimit int64
+	ExpiryMS                              int64
 }
 
 type provisionResult string
@@ -61,16 +96,29 @@ type provisionRemote interface {
 	Reconcile(context.Context, provisionOperation) (provisionResult, issuedClient)
 }
 
+type targetValidator interface {
+	ValidateTarget(context.Context, int64, int64) error
+}
+
+type targetValidatorFunc func(context.Context, int64, int64) error
+
+func (f targetValidatorFunc) ValidateTarget(ctx context.Context, panel, inbound int64) error {
+	return f(ctx, panel, inbound)
+}
+
 type issuedClient struct {
 	ID              string `json:"uuid"`
 	Email           string `json:"email"`
 	SubID           string `json:"sub_id,omitempty"`
 	SubscriptionURL string `json:"subscription_url,omitempty"`
 	URI             string `json:"uri,omitempty"`
+	QuotaBytes      int64  `json:"quota_bytes,omitempty"`
+	ExpiryMS        int64  `json:"expiry_ms,omitempty"`
+	DeviceLimit     int64  `json:"device_limit,omitempty"`
 }
 
 func (i issuedClient) validFor(op provisionOperation) bool {
-	return i.ID == op.ClientID && i.Email != "" && len(i.Email) <= 256 && (i.URI != "" || i.SubscriptionURL != "") && len(i.URI) <= 8192 && len(i.SubscriptionURL) <= 8192 && len(i.SubID) <= 256
+	return i.ID == op.ClientID && i.Email == op.Email && i.SubID == op.SubID && i.QuotaBytes == op.QuotaBytes && i.ExpiryMS == op.ExpiryMS && i.DeviceLimit == op.DeviceLimit && (i.URI != "" || i.SubscriptionURL != "") && len(i.URI) <= 8192 && len(i.SubscriptionURL) <= 8192
 }
 
 func operationUUID() (string, error) {
@@ -85,16 +133,37 @@ func operationUUID() (string, error) {
 }
 
 func (s financeStore) checkout(ctx context.Context, customer, plan, quotedMMK int64, key string, now time.Time) (int64, error) {
+	return s.checkoutWithTarget(ctx, customer, plan, quotedMMK, key, 0, 0, now)
+}
+
+func (s financeStore) checkoutTargeted(ctx context.Context, customer, plan, quotedMMK int64, key string, panel, inbound int64, now time.Time) (int64, error) {
+	if panel < 1 || inbound < 1 {
+		return 0, errInvalid
+	}
+	return s.checkoutWithTarget(ctx, customer, plan, quotedMMK, key, panel, inbound, now)
+}
+
+func (s financeStore) checkoutWithTarget(ctx context.Context, customer, plan, quotedMMK int64, key string, panel, inbound int64, now time.Time) (int64, error) {
 	if customer < 1 || plan < 1 || quotedMMK < 1 || strings.TrimSpace(key) != key || len(key) < 1 || len(key) > 128 {
+		return 0, errInvalid
+	}
+	if (panel == 0) != (inbound == 0) || panel < 0 || inbound < 0 {
 		return 0, errInvalid
 	}
 	id := fmt.Sprintf("checkout:%d:%s", customer, key)
 	var order int64
+	var panelValue, inboundValue any
+	if panel > 0 {
+		panelValue, inboundValue = panel, inbound
+	}
 	err := financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
 		var existingPlan, existingAmount int64
-		err := c.QueryRowContext(ctx, "SELECT id,plan_id,amount FROM orders WHERE checkout_token=? AND user_id=?", id, customer).Scan(&order, &existingPlan, &existingAmount)
+		var existingPanel, existingInbound int64
+		err := c.QueryRowContext(ctx, `SELECT o.id,o.plan_id,o.amount,coalesce(p.panel_id,0),coalesce(p.inbound_id,0)
+ FROM orders o JOIN go_provisioning_operations p ON p.order_id=o.id WHERE o.checkout_token=? AND o.user_id=?`, id, customer).
+			Scan(&order, &existingPlan, &existingAmount, &existingPanel, &existingInbound)
 		if err == nil {
-			if existingPlan != plan || existingAmount != quotedMMK {
+			if existingPlan != plan || existingAmount != quotedMMK || existingPanel != panel || existingInbound != inbound {
 				return errConflict
 			}
 			return nil
@@ -134,7 +203,7 @@ func (s financeStore) checkout(ctx context.Context, customer, plan, quotedMMK in
 		if _, err := c.ExecContext(ctx, `INSERT INTO go_financial_actions VALUES(?,?,?,?,?,?,?,?)`, id, "reservation", order, 0, -price, "Order funds reserved", stamp, ledger); err != nil {
 			return err
 		}
-		_, err = c.ExecContext(ctx, `INSERT INTO go_provisioning_operations(operation_id,order_id,client_id,state,updated_at) VALUES(?,?,?,'reserved',?)`, id, order, client, stamp)
+		_, err = c.ExecContext(ctx, `INSERT INTO go_provisioning_operations(operation_id,order_id,client_id,panel_id,inbound_id,state,updated_at) VALUES(?,?,?,?,?,'reserved',?)`, id, order, client, panelValue, inboundValue, stamp)
 		return err
 	})
 	if err != nil {
@@ -161,7 +230,10 @@ func (s financeStore) processProvision(ctx context.Context, token string, order,
 			return errInvalid
 		}
 		op.OrderID = order
-		if err := c.QueryRowContext(ctx, `SELECT operation_id,client_id,state,coalesce(panel_id,0),coalesce(inbound_id,0) FROM go_provisioning_operations WHERE order_id=?`, order).Scan(&op.ID, &op.ClientID, &op.State, &op.PanelID, &op.InboundID); err != nil {
+		if err := c.QueryRowContext(ctx, `SELECT p.operation_id,p.client_id,p.state,coalesce(p.panel_id,0),coalesce(p.inbound_id,0),
+ p.client_email,p.subscription_id,p.target_expiry_ms,o.user_id,coalesce(u.name,'')
+ FROM go_provisioning_operations p JOIN orders o ON o.id=p.order_id LEFT JOIN users u ON u.id=o.user_id WHERE p.order_id=?`, order).
+			Scan(&op.ID, &op.ClientID, &op.State, &op.PanelID, &op.InboundID, &op.Email, &op.SubID, &op.ExpiryMS, &op.Customer, &op.CustomerName); err != nil {
 			return err
 		}
 		if op.State == "completed" || op.State == "refunded" {
@@ -172,8 +244,22 @@ func (s financeStore) processProvision(ctx context.Context, token string, order,
 			return err
 		}
 		op.QuotaBytes, err = quotaFromGB(quota)
-		if err != nil || op.ValidityDays < 1 || op.DeviceLimit < 1 {
+		if err != nil || op.ValidityDays < 1 || op.ValidityDays > 3652059 || op.DeviceLimit < 1 {
 			return errInvalid
+		}
+		stable := hashText(op.ID)
+		if op.Email == "" {
+			op.Email = assignedClientEmail(op.CustomerName, op.Customer, stable)
+		}
+		if op.SubID == "" {
+			op.SubID = "s" + stable[:31]
+		}
+		if op.ExpiryMS == 0 {
+			start := now.UnixMilli()
+			if start < 1 {
+				return errInvalid
+			}
+			op.ExpiryMS = start + op.ValidityDays*dayMS
 		}
 		if reconcile {
 			if op.State != "unknown" {
@@ -183,13 +269,16 @@ func (s financeStore) processProvision(ctx context.Context, token string, order,
 			if op.State != "reserved" {
 				return errConflict
 			}
+			if op.PanelID != 0 && (op.PanelID != panel || op.InboundID != inbound) {
+				return errConflict
+			}
 			var enabled int
 			if err := c.QueryRowContext(ctx, `SELECT enabled FROM panels WHERE id=?`, panel).Scan(&enabled); err != nil || enabled != 1 {
 				return errInvalid
 			}
 			op.PanelID, op.InboundID = panel, inbound
 		}
-		if _, err := c.ExecContext(ctx, `UPDATE go_provisioning_operations SET state='working',panel_id=?,inbound_id=?,updated_at=? WHERE order_id=?`, op.PanelID, op.InboundID, stamp, order); err != nil {
+		if _, err := c.ExecContext(ctx, `UPDATE go_provisioning_operations SET state='working',panel_id=?,inbound_id=?,client_email=?,subscription_id=?,target_expiry_ms=?,updated_at=? WHERE order_id=?`, op.PanelID, op.InboundID, op.Email, op.SubID, op.ExpiryMS, stamp, order); err != nil {
 			return err
 		}
 		_, err = c.ExecContext(ctx, `UPDATE orders SET status='provisioning' WHERE id=?`, order)
@@ -236,11 +325,13 @@ func (s financeStore) finalizeProvision(ctx context.Context, op provisionOperati
 			clientInfo = string(encoded)
 		case remoteFailed:
 			target, orderStatus = "refunded", "refunded"
-			entry, err := changeWallet(ctx, c, customer, amount, telegram, "Confirmed provisioning failure refund", stamp)
-			if err != nil {
-				return err
+			if amount > 0 {
+				entry, err := changeWallet(ctx, c, customer, amount, telegram, "Confirmed provisioning failure refund", stamp)
+				if err != nil {
+					return err
+				}
+				ledger = entry
 			}
-			ledger = entry
 		}
 		if _, err := c.ExecContext(ctx, `UPDATE go_provisioning_operations SET state=?,updated_at=? WHERE order_id=?`, target, stamp, op.OrderID); err != nil {
 			return err

@@ -12,14 +12,12 @@ import (
 )
 
 func TestPhaseB(t *testing.T) {
-	dir := os.Getenv("SHOP_PHASE_B_DIR")
-	if dir == "" {
-		t.Skip("generate the actual-schema Python fixture first")
-	}
+	source, dir := copyFixture(t)
+	restoreFixtureFromPythonArchive(t, source, dir)
 	ctx := context.Background()
 	read := func(name string) string {
 		t.Helper()
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		data, err := os.ReadFile(filepath.Join(source, name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,6 +43,9 @@ func TestPhaseB(t *testing.T) {
 		return db
 	}
 	shop, admin := open("shop.sqlite3", "ro"), open("admin.sqlite3", "rw")
+	if _, err := admin.Exec(`DELETE FROM admin_auth_limits`); err != nil {
+		t.Fatal("could not reset synthetic rate-limit state", err)
+	}
 	t.Run("database and encrypted fields", func(t *testing.T) {
 		queries := map[string]string{
 			"SELECT username FROM users WHERE id=41 AND balance=6000":                                              "sample_customer",

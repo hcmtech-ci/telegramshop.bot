@@ -97,6 +97,7 @@ func mountFinance(mux *http.ServeMux, store financeStore, origin string, clock f
 			action(w, r, token, id)
 		})
 	}
+	mountManualFinance(mux, store, clock, provision, authorize)
 	manage("orders", "keys", func(w http.ResponseWriter, r *http.Request, token string, id int64) {
 		switch r.PostForm.Get("decision") {
 		case "cancel":
@@ -108,7 +109,11 @@ func mountFinance(mux *http.ServeMux, store financeStore, origin string, clock f
 			}
 			panel, _ := strconv.ParseInt(r.PostForm.Get("panel_id"), 10, 64)
 			inbound, _ := strconv.ParseInt(r.PostForm.Get("inbound_id"), 10, 64)
-			financialResponse(w, store.processProvision(r.Context(), token, id, panel, inbound, r.PostForm.Get("decision") == "reconcile", provision, clock()))
+			err := store.processProvision(r.Context(), token, id, panel, inbound, r.PostForm.Get("decision") == "reconcile", provision, clock())
+			if err == nil {
+				err = store.syncManualIssue(r.Context(), id, clock())
+			}
+			financialResponse(w, err)
 		default:
 			financialResponse(w, errInvalid)
 		}

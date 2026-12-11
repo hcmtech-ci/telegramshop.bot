@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -56,7 +57,16 @@ func telegramCustomer(raw, key string, now time.Time) (int64, error) {
 	return customer.ID, nil
 }
 
-func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken string, clock func() time.Time) {
+type customerEligibleTarget struct {
+	PanelID     int64  `json:"panel_id"`
+	PanelName   string `json:"panel_name"`
+	VPNHost     string `json:"vpn_host"`
+	InboundID   int64  `json:"inbound_id"`
+	InboundName string `json:"inbound_name"`
+	Protocol    string `json:"protocol"`
+}
+
+func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken string, clock func() time.Time, panels panelStore, cache *panelReadCache, validator targetValidator) {
 	register := func(pattern string, handler func(http.ResponseWriter, *http.Request, int64)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -81,6 +91,63 @@ func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken strin
 		}
 		customerJSON(w, map[string]string{"balance_mmk": strconv.FormatInt(amount, 10)})
 	})
+	register("GET /api/customer/eligible-targets", func(w http.ResponseWriter, r *http.Request, _ int64) {
+		rows, err := store.shop.QueryContext(r.Context(), `SELECT id,name,coalesce(share_host,''),enabled FROM panels WHERE enabled=1 ORDER BY id`)
+		if err != nil {
+			http.Error(w, "eligible servers unavailable", 503)
+			return
+		}
+		type panelChoice struct {
+			id         int64
+			name, host string
+		}
+		choices := []panelChoice{}
+		for rows.Next() {
+			var item panelChoice
+			var enabled bool
+			if err := rows.Scan(&item.id, &item.name, &item.host, &enabled); err != nil {
+				_ = rows.Close()
+				http.Error(w, "eligible servers unavailable", 503)
+				return
+			}
+			if enabled {
+				choices = append(choices, item)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			http.Error(w, "eligible servers unavailable", 503)
+			return
+		}
+		_ = rows.Close()
+		result := []customerEligibleTarget{}
+		for _, choice := range choices {
+			client, err := cache.get(r.Context(), panels, choice.id)
+			if err != nil || client.access.Mode != "bearer" {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+			inbounds, err := client.inbounds(ctx)
+			cancel()
+			if err != nil {
+				continue
+			}
+			for _, inbound := range inbounds {
+				if !inbound.Enabled || (inbound.Protocol != "vless" && inbound.Protocol != "vmess") {
+					continue
+				}
+				var details protocolPanel
+				ctx, cancel = context.WithTimeout(r.Context(), 4*time.Second)
+				err = client.getInbound(ctx, inbound.ID, &details)
+				cancel()
+				if err != nil || (details.NodeID != nil && *details.NodeID != 0) {
+					continue
+				}
+				result = append(result, customerEligibleTarget{choice.id, choice.name, choice.host, inbound.ID, inbound.Name, inbound.Protocol})
+			}
+		}
+		customerJSON(w, result)
+	})
 	register("POST /api/customer/checkout", func(w http.ResponseWriter, r *http.Request, id int64) {
 		r.Body = http.MaxBytesReader(w, r.Body, 2048)
 		if err := r.ParseForm(); err != nil {
@@ -89,11 +156,20 @@ func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken strin
 		}
 		plan, pErr := strconv.ParseInt(r.PostForm.Get("plan_id"), 10, 64)
 		mmk, mErr := strconv.ParseInt(r.PostForm.Get("price_mmk"), 10, 64)
-		if pErr != nil || mErr != nil {
+		panelID, panelErr := strconv.ParseInt(r.PostForm.Get("panel_id"), 10, 64)
+		inboundID, inboundErr := strconv.ParseInt(r.PostForm.Get("inbound_id"), 10, 64)
+		if pErr != nil || mErr != nil || panelErr != nil || inboundErr != nil || validator == nil || panelID < 1 || inboundID < 1 {
 			financialResponse(w, errInvalid)
 			return
 		}
-		order, err := store.checkout(r.Context(), id, plan, mmk, r.PostForm.Get("idempotency_key"), clock())
+		validateCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		validateErr := validator.ValidateTarget(validateCtx, panelID, inboundID)
+		cancel()
+		if validateErr != nil {
+			financialResponse(w, errInvalid)
+			return
+		}
+		order, err := store.checkoutTargeted(r.Context(), id, plan, mmk, r.PostForm.Get("idempotency_key"), panelID, inboundID, clock())
 		if err != nil {
 			financialResponse(w, err)
 			return

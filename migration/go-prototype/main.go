@@ -46,22 +46,44 @@ func run() error {
 }
 
 func serve(addr string, handler http.Handler) error {
+	return serveWithBackground(addr, handler, nil)
+}
+
+func serveWithBackground(addr string, handler http.Handler, background func(context.Context)) error {
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	root, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(root)
+	defer cancel()
+	var workerDone chan struct{}
+	if background != nil {
+		workerDone = make(chan struct{})
+		go func() { defer close(workerDone); background(ctx) }()
+	}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	select {
 	case err := <-done:
+		cancel()
+		if workerDone != nil {
+			<-workerDone
+		}
 		return err
 	case <-ctx.Done():
-		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		deadline, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := server.Shutdown(deadline); err != nil {
 			return err
 		}
 		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
 			return err
+		}
+		if workerDone != nil {
+			select {
+			case <-workerDone:
+			case <-deadline.Done():
+				return errors.New("background workers did not stop cleanly")
+			}
 		}
 		return nil
 	}

@@ -13,6 +13,7 @@ import (
 
 func TestConcurrentFactorConsumption(t *testing.T) {
 	source, dir := copyFixture(t)
+	restoreFixtureFromPythonArchive(t, source, dir)
 	var fixture struct {
 		Key          string `json:"key"`
 		RecoveryCode string `json:"recovery_code"`
@@ -27,6 +28,9 @@ func TestConcurrentFactorConsumption(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(2)
+	if _, err := db.Exec(`DELETE FROM admin_auth_limits`); err != nil {
+		t.Fatal("could not reset synthetic rate-limit state", err)
+	}
 	store := securityStore{db, fixture.Key}
 	for label, input := range map[string]string{"TOTP": "287082", "recovery": fixture.RecoveryCode} {
 		t.Run(label, func(t *testing.T) {
