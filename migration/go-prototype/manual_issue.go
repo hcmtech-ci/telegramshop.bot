@@ -39,15 +39,28 @@ func (q manualIssueQuote) validate() error {
 	return nil
 }
 
-func (s financeStore) previewManualIssue(ctx context.Context, token string, quote manualIssueQuote, now time.Time) (int64, error) {
+func (s financeStore) previewManualIssue(ctx context.Context, token string, quote manualIssueQuote, now time.Time, telegramActor ...int64) (int64, error) {
 	if err := quote.validate(); err != nil {
 		return 0, err
 	}
 	var issueID int64
 	err := financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
-		actor, _, err := s.financialActor(ctx, token, "keys", now)
-		if err != nil {
-			return err
+		var actor int64
+		if len(telegramActor) > 0 {
+			if len(telegramActor) != 1 {
+				return errInvalid
+			}
+			account, err := s.security.authorizeTelegram(ctx, telegramActor[0], "keys")
+			if err != nil {
+				return errInvalid
+			}
+			actor = account.ID
+		} else {
+			var err error
+			actor, _, err = s.financialActor(ctx, token, "keys", now)
+			if err != nil {
+				return err
+			}
 		}
 		encoded, err := json.Marshal(quote)
 		if err != nil {
@@ -88,19 +101,33 @@ func addManualIssueAudit(ctx context.Context, c *sql.Conn, security securityStor
 	return err
 }
 
-func (s financeStore) reserveManualIssue(ctx context.Context, token string, issueID int64, now time.Time) (manualIssueQuote, int64, string, error) {
+func (s financeStore) reserveManualIssue(ctx context.Context, token string, issueID int64, now time.Time, telegramActor ...int64) (manualIssueQuote, int64, string, error) {
 	var quote manualIssueQuote
 	var orderID int64
 	var state string
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	err := financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
-		actor, telegram, err := s.financialActor(ctx, token, "keys", now)
-		if err != nil {
-			return err
-		}
-		verified, err := s.security.recentVerification(ctx, token, now)
-		if err != nil || !verified {
-			return errInvalid
+		var actor, telegram int64
+		if len(telegramActor) > 0 {
+			if len(telegramActor) != 1 {
+				return errInvalid
+			}
+			telegram = telegramActor[0]
+			account, err := s.security.authorizeTelegram(ctx, telegram, "keys")
+			if err != nil {
+				return errInvalid
+			}
+			actor = account.ID
+		} else {
+			var err error
+			actor, telegram, err = s.financialActor(ctx, token, "keys", now)
+			if err != nil {
+				return err
+			}
+			verified, verifyErr := s.security.recentVerification(ctx, token, now)
+			if verifyErr != nil || !verified {
+				return errInvalid
+			}
 		}
 		var quoteJSON string
 		if err := c.QueryRowContext(ctx, `SELECT quote,status,coalesce(order_id,0) FROM manual_key_issues WHERE id=? AND actor_id=?`, issueID, actor).Scan(&quoteJSON, &state, &orderID); err != nil {

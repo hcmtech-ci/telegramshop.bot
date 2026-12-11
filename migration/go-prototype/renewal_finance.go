@@ -11,6 +11,8 @@ import (
 type renewalOperation struct {
 	ID, Customer, Panel, Inbound, Price, Bytes, Days int64
 	Email, State                                     string
+	KeyKind                                          string
+	KeyID                                            int64
 }
 
 type renewalEvidence struct {
@@ -35,7 +37,7 @@ type renewalRemote interface {
 func findRenewal(ctx context.Context, db schemaReader, id int64) (renewalOperation, error) {
 	var op renewalOperation
 	op.ID = id
-	err := db.QueryRowContext(ctx, `SELECT user_id,panel_id,inbound_id,client_email,price_mmk,purchased_bytes,duration_days,status FROM key_renewals WHERE id=?`, id).Scan(&op.Customer, &op.Panel, &op.Inbound, &op.Email, &op.Price, &op.Bytes, &op.Days, &op.State)
+	err := db.QueryRowContext(ctx, `SELECT user_id,panel_id,inbound_id,client_email,price_mmk,purchased_bytes,duration_days,status,key_kind,key_id FROM key_renewals WHERE id=?`, id).Scan(&op.Customer, &op.Panel, &op.Inbound, &op.Email, &op.Price, &op.Bytes, &op.Days, &op.State, &op.KeyKind, &op.KeyID)
 	return op, err
 }
 
@@ -168,6 +170,27 @@ func (s financeStore) processRenewal(ctx context.Context, token string, id int64
 		}
 		if _, err := c.ExecContext(finish, `UPDATE key_renewals SET status=?,completed_at=CASE WHEN ?='complete' THEN ? ELSE completed_at END,resolved_at=CASE WHEN ?='refunded' THEN ? ELSE resolved_at END WHERE id=?`, state, state, stamp, state, stamp, id); err != nil {
 			return err
+		}
+		if state == "complete" {
+			if op.KeyKind != "o" && op.KeyKind != "f" {
+				return errInvalid
+			}
+			table := "orders"
+			if op.KeyKind == "f" {
+				table = "free_keys"
+			}
+			if _, err := c.ExecContext(finish, "UPDATE "+table+" SET expiry_reminder_sent=0,expiry_reminder_at=NULL WHERE id=?", op.KeyID); err != nil {
+				return err
+			}
+			var hasReminderTable int
+			if err := c.QueryRowContext(finish, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_telegram_reminder_state')").Scan(&hasReminderTable); err != nil {
+				return err
+			}
+			if hasReminderTable == 1 {
+				if _, err := c.ExecContext(finish, "DELETE FROM go_telegram_reminder_state WHERE key_kind=? AND key_id=?", op.KeyKind, op.KeyID); err != nil {
+					return err
+				}
+			}
 		}
 		if state == "recovery" {
 			return nil

@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"sort"
@@ -13,6 +15,29 @@ import (
 	"strings"
 	"time"
 )
+
+func customerHTTPAllowed(ctx context.Context, shop *sql.DB, customer int64, now time.Time) (bool, error) {
+	var maintenance string
+	err := shop.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='maintenance_mode'").Scan(&maintenance)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if maintenance == "1" {
+		return false, nil
+	}
+	var until sql.NullString
+	err = shop.QueryRowContext(ctx, "SELECT blocked_until FROM users WHERE id=?", customer).Scan(&until)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if until.Valid && until.String != "" {
+		stamp, parseErr := time.Parse(time.RFC3339Nano, until.String)
+		if parseErr == nil && stamp.After(now) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
 
 func telegramCustomer(raw, key string, now time.Time) (int64, error) {
 	if key == "" || len(raw) == 0 || len(raw) > 8192 {
@@ -78,6 +103,15 @@ func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken strin
 			id, err := telegramCustomer(headers[0], botToken, clock())
 			if err != nil {
 				http.Error(w, "Telegram authorization required", 401)
+				return
+			}
+			allowed, gateErr := customerHTTPAllowed(r.Context(), store.shop, id, clock())
+			if gateErr != nil {
+				http.Error(w, "customer access unavailable", 503)
+				return
+			}
+			if !allowed {
+				http.Error(w, "customer service temporarily unavailable", 503)
 				return
 			}
 			handler(w, r, id)

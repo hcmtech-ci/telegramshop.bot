@@ -237,7 +237,12 @@ func TestFinanceRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(sent) != 2 || sent[attempted] != 1 {
+	if len(sent) != 3 || sent[attempted] != 1 {
 		t.Fatal("notification recovery mismatch", sent)
+	}
+	for id, count := range sent {
+		if count != 1 {
+			t.Fatalf("notification %s delivered %d times", id, count)
+		}
 	}
 }

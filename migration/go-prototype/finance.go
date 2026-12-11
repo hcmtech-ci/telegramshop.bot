@@ -101,20 +101,34 @@ func changeWallet(ctx context.Context, c *sql.Conn, customer, delta, telegramAdm
 	return entry.LastInsertId()
 }
 
-func (s financeStore) adjustWallet(ctx context.Context, token, id string, customer, delta int64, reason string, now time.Time) error {
+func (s financeStore) adjustWallet(ctx context.Context, token, id string, customer, delta int64, reason string, now time.Time, telegramActor ...int64) error {
 	reason = strings.TrimSpace(reason)
 	if id == "" || len(id) > 128 || customer <= 0 || reason == "" || len(reason) > 512 || delta == 0 || delta == math.MinInt64 {
 		return errInvalid
 	}
 	id = "wallet:" + id
 	return financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
-		actor, telegram, err := s.financialActor(ctx, token, "wallet", now)
-		if err != nil {
-			return err
+		var actor, telegram int64
+		if len(telegramActor) > 0 {
+			if len(telegramActor) != 1 {
+				return errInvalid
+			}
+			telegram = telegramActor[0]
+			account, err := s.security.authorizeTelegram(ctx, telegram, "wallet")
+			if err != nil {
+				return errInvalid
+			}
+			actor = account.ID
+		} else {
+			var err error
+			actor, telegram, err = s.financialActor(ctx, token, "wallet", now)
+			if err != nil {
+				return err
+			}
 		}
 		var kind, previousReason string
 		var target, admin, amount int64
-		err = c.QueryRowContext(ctx, "SELECT kind,target_id,admin_id,amount_mmk,reason FROM go_financial_actions WHERE id=?", id).Scan(&kind, &target, &admin, &amount, &previousReason)
+		err := c.QueryRowContext(ctx, "SELECT kind,target_id,admin_id,amount_mmk,reason FROM go_financial_actions WHERE id=?", id).Scan(&kind, &target, &admin, &amount, &previousReason)
 		if err == nil {
 			if kind == "wallet" && target == customer && admin == actor && amount == delta && previousReason == reason {
 				return nil
@@ -129,7 +143,10 @@ func (s financeStore) adjustWallet(ctx context.Context, token, id string, custom
 		if err != nil {
 			return err
 		}
-		_, err = c.ExecContext(ctx, `INSERT INTO go_financial_actions VALUES(?,?,?,?,?,?,?,?)`, id, "wallet", customer, actor, delta, reason, at, ledger)
+		if _, err = c.ExecContext(ctx, `INSERT INTO go_financial_actions VALUES(?,?,?,?,?,?,?,?)`, id, "wallet", customer, actor, delta, reason, at, ledger); err != nil {
+			return err
+		}
+		_, err = c.ExecContext(ctx, `INSERT INTO go_financial_notifications(action_id,customer_id,kind,created_at) VALUES(?,?,?,?)`, id, customer, "wallet-adjusted", at)
 		return err
 	})
 }

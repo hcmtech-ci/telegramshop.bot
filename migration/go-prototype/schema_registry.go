@@ -14,6 +14,9 @@ const panelShopSchema = "6ae62c2a329e408c3e32fc757489ae9a226a5970f5a6e68693aee51
 const provisioningTargetShopSchema = "bbe73fd9c159f2b52949307969dcee244009b801ec8f635ae124bd443ed3e7e8"
 const panelMonitoringShopSchema = "77b73be7781a42afab4d82ef551c92866e413274090057801371cd52bfbe7f5e"
 const panelAlertShopSchema = "b82ca3396c6c81b5e1f57d2cd8c91335d2a68a40d64a493df892c066fac815bf"
+const telegramShopSchema = "6fe062aaa07b32c116cfd7750dda626dcd63bc429513a1af34a8ea7441068fad"
+const freeKeyShopSchema = "4c3a619899339c182fe8dd504f43d9967c4ceb056419d56c97251e7d622d3e83"
+const telegramOperationsShopSchema = "4f3994529b3c7de748a9b8856cb65dbd78099f789dd8b14916ee95b53006f7e0"
 
 type schemaVersion struct {
 	version     int
@@ -21,7 +24,7 @@ type schemaVersion struct {
 }
 
 var supportedSchemas = map[string][]string{
-	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema},
+	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema, telegramShopSchema, freeKeyShopSchema, telegramOperationsShopSchema},
 	"admin.sqlite3": {pythonAdminSchema, pythonAdminSchema},
 }
 
@@ -92,7 +95,16 @@ func advanceStagedPair(ctx context.Context, stage string, from, target map[strin
 		if err != nil {
 			return err
 		}
-		if target[name].version == 7 {
+		if target[name].version == 10 {
+			err = migrateTelegram(ctx, db)
+		} else if target[name].version == 9 {
+			err = migrateTelegramVersion(ctx, db, 8)
+			if err == nil {
+				err = migrateTelegramVersion(ctx, db, 9)
+			}
+		} else if target[name].version == 8 {
+			err = migrateTelegramVersion(ctx, db, 8)
+		} else if target[name].version == 7 {
 			err = migratePanelMonitoring(ctx, db)
 		} else if target[name].version == 6 {
 			err = migratePanelMonitoringV6(ctx, db)

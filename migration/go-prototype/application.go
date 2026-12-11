@@ -17,9 +17,13 @@ import (
 
 type appConfig struct {
 	addr, origin, adminPath, shopPath, key string
+	miniAppURL                             string
+	reminderInterval                       time.Duration
+	lowQuotaPercent                        int
 	trusted                                map[netip.Addr]bool
 	finance                                *sql.DB
 	financeEnabled                         bool
+	telegramEnabled                        bool
 	botToken                               string
 	provision                              provisionRemote
 	renewal                                renewalRemote
@@ -34,8 +38,33 @@ type appConfig struct {
 func readAppConfig(get func(string) string) (appConfig, error) {
 	c := appConfig{addr: get("GO_ADMIN_BIND"), origin: get("ADMIN_WEB_ORIGIN"), adminPath: get("ADMIN_DB_PATH"), shopPath: get("DB_PATH"), key: get("FERNET_KEY"), trusted: map[netip.Addr]bool{}}
 	c.financeEnabled = get("GO_ENABLE_FINANCE") == "1"
+	c.telegramEnabled = get("GO_ENABLE_TELEGRAM_BOT") == "1"
+	if c.telegramEnabled && !c.financeEnabled {
+		return c, errors.New("GO_ENABLE_TELEGRAM_BOT requires GO_ENABLE_FINANCE=1")
+	}
 	if c.financeEnabled {
+		interval := 15
+		if raw := strings.TrimSpace(get("GO_REMINDER_INTERVAL_MINUTES")); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 1 || parsed > 1440 {
+				return c, errors.New("GO_REMINDER_INTERVAL_MINUTES must be between 1 and 1440")
+			}
+			interval = parsed
+		}
+		quotaPercent := 10
+		if raw := strings.TrimSpace(get("GO_LOW_QUOTA_PERCENT")); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 1 || parsed > 50 {
+				return c, errors.New("GO_LOW_QUOTA_PERCENT must be between 1 and 50")
+			}
+			quotaPercent = parsed
+		}
+		c.reminderInterval = time.Duration(interval) * time.Minute
+		c.lowQuotaPercent = quotaPercent
 		c.botToken = get("BOT_TOKEN")
+		if c.telegramEnabled && c.botToken == "" {
+			return c, errors.New("BOT_TOKEN is required when GO_ENABLE_TELEGRAM_BOT=1")
+		}
 		if raw := get("GO_PANEL_PRIVATE_CIDRS"); raw != "" {
 			for _, entry := range strings.Split(raw, ",") {
 				p, err := netip.ParsePrefix(strings.TrimSpace(entry))
@@ -58,6 +87,14 @@ func readAppConfig(get func(string) string) (appConfig, error) {
 	u, err := url.Parse(c.origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || c.origin != "https://"+u.Host {
 		return c, errors.New("ADMIN_WEB_ORIGIN must be an exact HTTPS origin")
+	}
+	miniOrigin := strings.TrimSpace(get("MINI_APP_ORIGIN"))
+	if miniOrigin != "" {
+		mini, parseErr := url.Parse(miniOrigin)
+		if parseErr != nil || mini.Scheme != "https" || mini.Hostname() == "" || miniOrigin != "https://"+mini.Host || mini.Path != "" || mini.RawQuery != "" || mini.Fragment != "" || strings.EqualFold(mini.Hostname(), u.Hostname()) {
+			return c, errors.New("MINI_APP_ORIGIN must be a separate exact HTTPS origin")
+		}
+		c.miniAppURL = miniOrigin + "/mini"
 	}
 	if !filepath.IsAbs(c.adminPath) || !filepath.IsAbs(c.shopPath) || filepath.Dir(filepath.Clean(c.adminPath)) != filepath.Dir(filepath.Clean(c.shopPath)) {
 		return c, errors.New("ADMIN_DB_PATH and DB_PATH must be absolute paths in the same data directory")
@@ -165,6 +202,18 @@ func runApplication() error {
 		if err := migratePanelMonitoring(ctx, shop); err != nil {
 			return err
 		}
+		if config.telegramEnabled {
+			if err := migrateTelegram(ctx, shop); err != nil {
+				return err
+			}
+			if err := recoverInterruptedRedeems(ctx, shop, time.Now()); err != nil {
+				return err
+			}
+			bot := newGoTelegramBot(shop, securityStore{db: db, key: config.key}, config.panelStore, config.panelCache, config.botToken)
+			if err := bot.recoverBroadcasts(ctx, time.Now()); err != nil {
+				return err
+			}
+		}
 		if err := recoverInterruptedProvisioning(ctx, shop, time.Now()); err != nil {
 			return err
 		}
@@ -183,7 +232,21 @@ func runApplication() error {
 	if config.financeEnabled {
 		worker := monitoringWorker{shop: config.finance, admin: db, panels: config.panelStore, panelCache: config.panelCache,
 			monitors: config.monitors, botToken: config.botToken, now: time.Now}
-		return serveWithBackground(config.addr, applicationRouter(securityStore{db, config.key}, config, time.Now), worker.run)
+		security := securityStore{db, config.key}
+		background := func(ctx context.Context) {
+			go worker.run(ctx)
+			if config.telegramEnabled {
+				bot := newGoTelegramBot(config.finance, security, config.panelStore, config.panelCache, config.botToken)
+				bot.miniAppURL = config.miniAppURL
+				bot.reminderInterval = config.reminderInterval
+				bot.lowQuotaPercent = config.lowQuotaPercent
+				go bot.runFinancialOutbox(ctx)
+				go bot.runBroadcastWorker(ctx)
+				go bot.runReminderWorker(ctx)
+				bot.run(ctx)
+			}
+		}
+		return serveWithBackground(config.addr, applicationRouter(security, config, time.Now), background)
 	}
 	return serve(config.addr, applicationRouter(securityStore{db, config.key}, config, time.Now))
 }

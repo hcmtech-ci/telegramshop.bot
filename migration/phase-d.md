@@ -1,6 +1,6 @@
 # Phase D: upstream compatibility and panel management
 
-Phase C checkpoint `6a9938cbe8f515d2c5e3b2f21fb2a8a573d3e3b8` remains the baseline. Phase D is in progress.
+Phase C checkpoint `6a9938cbe8f515d2c5e3b2f21fb2a8a573d3e3b8` remains the baseline. Phase D was checkpointed locally as `438032ddd94790e3eac2fedce751219ebfc4bf03` on `redesign/go-core-v2`.
 
 | Upstream source studied | Authentication | Inbound read | Verification |
 | --- | --- | --- | --- |
@@ -42,6 +42,6 @@ The panel APIs are mounted with the Go finance opt-in and require panel permissi
 - Focused regression set: passed for panel client authorization/edit/delete dependencies, monitoring migration/polling/alerts, checkout and reconciliation, provisioning readback, and isolated Phase B authentication/recovery fixture cases.
 - `go vet ./...`: passed.
 - `git diff --check`: passed.
-- Full `go test ./...`: blocked on this Windows host. Restore/marker/archive tests require filesystem hard links, which the temporary directory denies (`Access is denied`); the restore interruption subprocess also did not reach its injection point. These tests need Linux execution and are not claimed as passed.
+- Full `go test ./...`: attempted again during Phase E and remains blocked on this Windows host. Restore/marker/archive tests require filesystem hard links, which the temporary directory denies (`Access is denied`); the restore interruption subprocess also did not reach its injection point. These tests need Linux execution and are not claimed as passed.
 - Python regression tests: pending; a usable Python interpreter is unavailable in this environment.
 - Linux verification, race detection, power-loss durability, resource benchmarks, and live 3x-UI/Telegram interoperability remain mandatory release gates. No live service was contacted.

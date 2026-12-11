@@ -212,7 +212,7 @@ func (s financeStore) checkoutWithTarget(ctx context.Context, customer, plan, qu
 	return order, nil
 }
 
-func (s financeStore) processProvision(ctx context.Context, token string, order, panel, inbound int64, reconcile bool, remote provisionRemote, now time.Time) error {
+func (s financeStore) processProvision(ctx context.Context, token string, order, panel, inbound int64, reconcile bool, remote provisionRemote, now time.Time, telegramActor ...int64) error {
 	if order < 1 || remote == nil || (!reconcile && (panel < 1 || inbound < 1)) {
 		return errInvalid
 	}
@@ -221,13 +221,25 @@ func (s financeStore) processProvision(ctx context.Context, token string, order,
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	err := financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
 		var err error
-		actor, telegram, err = s.financialActor(ctx, token, "keys", now)
-		if err != nil {
-			return err
-		}
-		verified, err := s.security.recentVerification(ctx, token, now)
-		if err != nil || !verified {
-			return errInvalid
+		if len(telegramActor) > 0 {
+			if len(telegramActor) != 1 {
+				return errInvalid
+			}
+			telegram = telegramActor[0]
+			account, authErr := s.security.authorizeTelegram(ctx, telegram, "keys")
+			if authErr != nil {
+				return errInvalid
+			}
+			actor = account.ID
+		} else {
+			actor, telegram, err = s.financialActor(ctx, token, "keys", now)
+			if err != nil {
+				return err
+			}
+			verified, verifyErr := s.security.recentVerification(ctx, token, now)
+			if verifyErr != nil || !verified {
+				return errInvalid
+			}
 		}
 		op.OrderID = order
 		if err := c.QueryRowContext(ctx, `SELECT p.operation_id,p.client_id,p.state,coalesce(p.panel_id,0),coalesce(p.inbound_id,0),
@@ -362,17 +374,31 @@ func recoverInterruptedProvisioning(ctx context.Context, shop *sql.DB, now time.
 	})
 }
 
-func (s financeStore) cancelReservedOrder(ctx context.Context, token string, order int64, now time.Time) error {
+func (s financeStore) cancelReservedOrder(ctx context.Context, token string, order int64, now time.Time, telegramActor ...int64) error {
 	if order < 1 {
 		return errInvalid
 	}
 	return financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
-		actor, telegram, err := s.financialActor(ctx, token, "keys", now)
-		if err != nil {
-			return err
-		}
-		if allowed, err := s.security.recentVerification(ctx, token, now); err != nil || !allowed {
-			return errInvalid
+		var actor, telegram int64
+		if len(telegramActor) > 0 {
+			if len(telegramActor) != 1 {
+				return errInvalid
+			}
+			telegram = telegramActor[0]
+			account, err := s.security.authorizeTelegram(ctx, telegram, "keys")
+			if err != nil {
+				return errInvalid
+			}
+			actor = account.ID
+		} else {
+			var err error
+			actor, telegram, err = s.financialActor(ctx, token, "keys", now)
+			if err != nil {
+				return err
+			}
+			if allowed, err := s.security.recentVerification(ctx, token, now); err != nil || !allowed {
+				return errInvalid
+			}
 		}
 		var operation, state string
 		var customer, amount int64

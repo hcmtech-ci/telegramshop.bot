@@ -259,25 +259,34 @@ func monitoringAlertText(c panelMonitoringConfig, event string, recovered bool) 
 }
 
 func (w monitoringWorker) drainOutbox(ctx context.Context, now time.Time) {
-	rows, err := w.shop.QueryContext(ctx, `SELECT id,recipient_telegram_id,body,attempt_count FROM go_notification_outbox WHERE delivered_at IS NULL AND (next_attempt_at='' OR next_attempt_at<=?) ORDER BY created_at,id LIMIT 10`, now.UTC().Format(time.RFC3339Nano))
+	rows, err := w.shop.QueryContext(ctx, `SELECT id,recipient_telegram_id,kind,body,attempt_count FROM go_notification_outbox WHERE delivered_at IS NULL AND (next_attempt_at='' OR next_attempt_at<=?) ORDER BY created_at,id LIMIT 10`, now.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return
 	}
 	type notice struct {
 		id        string
 		recipient int64
+		kind      string
 		body      string
 		attempts  int
 	}
 	items := []notice{}
 	for rows.Next() {
 		var n notice
-		if rows.Scan(&n.id, &n.recipient, &n.body, &n.attempts) == nil {
+		if rows.Scan(&n.id, &n.recipient, &n.kind, &n.body, &n.attempts) == nil {
 			items = append(items, n)
 		}
 	}
 	_ = rows.Close()
 	for _, n := range items {
+		allowed, err := w.notificationRecipientActive(ctx, n.recipient, n.kind)
+		if err != nil {
+			continue
+		}
+		if !allowed {
+			_, _ = w.shop.ExecContext(ctx, `UPDATE go_notification_outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL`, now.UTC().Format(time.RFC3339Nano), n.id)
+			continue
+		}
 		if err := w.send(ctx, w.botToken, n.recipient, n.body); err != nil {
 			delay := time.Second * time.Duration(1<<min(n.attempts, 10))
 			if delay > time.Hour {
@@ -289,6 +298,29 @@ func (w monitoringWorker) drainOutbox(ctx context.Context, now time.Time) {
 		}
 		_, _ = w.shop.ExecContext(ctx, `UPDATE go_notification_outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL`, now.UTC().Format(time.RFC3339Nano), n.id)
 	}
+}
+
+func (w monitoringWorker) notificationRecipientActive(ctx context.Context, recipient int64, kind string) (bool, error) {
+	if recipient <= 0 {
+		return false, nil
+	}
+	var allowed int
+	if strings.HasPrefix(kind, "telegram_admin:") {
+		permission := strings.TrimPrefix(kind, "telegram_admin:")
+		if !knownAdminPermission(permission) {
+			return false, nil
+		}
+		err := w.admin.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM admin_accounts a WHERE a.telegram_id=? AND a.active=1 AND
+ (a.role='owner' OR (a.role='admin' AND NOT EXISTS(SELECT 1 FROM admin_denied_permissions d WHERE d.account_id=a.id AND d.permission=?) AND
+ (NOT EXISTS(SELECT 1 FROM admin_security_policy WHERE id=1 AND require_admin_totp=1) OR EXISTS(SELECT 1 FROM account_factors f WHERE f.account_id=a.id)))))`, recipient, permission).Scan(&allowed)
+		return allowed == 1, err
+	}
+	if kind == "telegram_customer:free-key" || kind == "telegram_customer:account" || kind == "telegram_customer:reminder" {
+		err := w.shop.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE id=?)", recipient).Scan(&allowed)
+		return allowed == 1, err
+	}
+	err := w.admin.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM admin_accounts WHERE telegram_id=? AND active=1 AND role='owner')", recipient).Scan(&allowed)
+	return allowed == 1, err
 }
 
 func sendTelegramOwnerMessage(ctx context.Context, token string, recipient int64, message string) error {

@@ -90,16 +90,18 @@ func TestFinancialTransactions(t *testing.T) {
 	if err := shop.QueryRow("SELECT count(*) FROM go_financial_actions").Scan(&actions); err != nil || actions != 3 {
 		t.Fatal("missing audit", actions, err)
 	}
-	if err := shop.QueryRow("SELECT count(*) FROM go_financial_notifications").Scan(&notices); err != nil || notices != 1 {
+	if err := shop.QueryRow("SELECT count(*) FROM go_financial_notifications").Scan(&notices); err != nil || notices != actions {
 		t.Fatal("duplicate notification", notices, err)
 	}
 	reopened := open("shop.sqlite3")
 	queue, err := pendingFinancialNotices(ctx, reopened, 10)
-	if err != nil || len(queue) != 1 || queue[0].Customer != 41 {
+	if err != nil || int64(len(queue)) != notices || queue[0].Customer != 41 {
 		t.Fatal("notice not durable", queue, err)
 	}
-	if err := acknowledgeFinancialNotice(ctx, reopened, queue[0].ID, now); err != nil {
-		t.Fatal(err)
+	for _, notice := range queue {
+		if err := acknowledgeFinancialNotice(ctx, reopened, notice.ID, now); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if queue, err := pendingFinancialNotices(ctx, shop, 10); err != nil || len(queue) != 0 {
 		t.Fatal("notice acknowledgement not durable", queue, err)
