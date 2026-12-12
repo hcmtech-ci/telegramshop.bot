@@ -78,7 +78,7 @@ func TestV3RenewalReconcilesTimeoutInPlace(t *testing.T) {
 	}
 	ps := panelStore{db: shop, key: fixtureKey, connect: func(a panelAccess) (*xuiClient, error) { return xuiWithTransport(a, panel.Client().Transport) }}
 	adapter := xuiRenewal{ps, &panelReadCache{clients: map[int64]cachedPanelClient{}}}
-	svc := financeStore{shop, securityStore{admin, fixtureKey}}
+	svc := financeStore{shop: shop, security: securityStore{admin, fixtureKey}}
 	token, err := svc.security.login(ctx, "fixture-owner", "fixture-only-owner", "", now)
 	if err != nil {
 		t.Fatal(err)

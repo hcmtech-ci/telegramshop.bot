@@ -55,7 +55,7 @@ func TestManualIssueFreeAndWalletCharge(t *testing.T) {
 	}
 	shop, admin := open("shop.sqlite3"), open("admin.sqlite3")
 	ctx, now := context.Background(), time.Now().UTC()
-	if err := migrateProvisioningTargets(ctx, shop); err != nil {
+	if err := migrateCapacity(ctx, shop); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := shop.Exec(`INSERT INTO panels(id,name,base_url,username,password_enc,share_host,created,enabled) VALUES(8,'fixture','https://panel.fixture.test','','','vpn.fixture.test','fixture',1)`); err != nil {
@@ -72,7 +72,8 @@ func TestManualIssueFreeAndWalletCharge(t *testing.T) {
 	const origin = "https://fixture.example.test"
 	const fakeBot = "fixture-only-bot-token"
 	provider := &manualProvision{}
-	handler := applicationRouter(security, appConfig{origin: origin, finance: shop, botToken: fakeBot, provision: provider}, func() time.Time { return now })
+	capacity := &capacityService{shop: shop, now: func() time.Time { return now }, read: syntheticCapacityRead(8, 13, 0, now)}
+	handler := applicationRouter(security, appConfig{origin: origin, finance: shop, capacity: capacity, botToken: fakeBot, provision: provider}, func() time.Time { return now })
 	loginCookie := &http.Cookie{Name: sessionCookie, Value: token}
 	call := func(method, path string, values url.Values) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, origin+path, strings.NewReader(values.Encode()))
@@ -129,6 +130,10 @@ func TestManualIssueFreeAndWalletCharge(t *testing.T) {
 		t.Fatal(err)
 	}
 	freeOrder := issue(makeQuote("manual-free-fixture", "777", "U Kyaw", "free", "0"))
+	var reservationState string
+	if err := shop.QueryRow(`SELECT state FROM capacity_reservations WHERE operation_id='manual:manual-free-fixture'`).Scan(&reservationState); err != nil || reservationState != "confirmed" {
+		t.Fatal("manual issuance did not confirm the reserved slot", reservationState, err)
+	}
 	if user, err := walletBalance(ctx, shop, 777); err != nil || user != 0 {
 		t.Fatal("free issuance created or charged a wallet unexpectedly", user, err)
 	}
@@ -171,6 +176,9 @@ func TestManualIssueFreeAndWalletCharge(t *testing.T) {
 	failedConfirm := call("POST", fmt.Sprintf("/api/finance/manual-issues/%d/confirm", failedBody.IssueID), url.Values{"csrf": {securityBody.CSRF}})
 	if failedConfirm.Code != 200 || !strings.Contains(failedConfirm.Body.String(), `"status":"refunded"`) {
 		t.Fatal("verified remote failure did not refund", failedConfirm.Code, failedConfirm.Body.String())
+	}
+	if err := shop.QueryRow(`SELECT state FROM capacity_reservations WHERE operation_id='manual:manual-failed-fixture'`).Scan(&reservationState); err != nil || reservationState != "released" {
+		t.Fatal("verified provisioning failure did not release reserved capacity", reservationState, err)
 	}
 	failedRepeat := call("POST", fmt.Sprintf("/api/finance/manual-issues/%d/confirm", failedBody.IssueID), url.Values{"csrf": {securityBody.CSRF}})
 	if failedRepeat.Code != 200 || !strings.Contains(failedRepeat.Body.String(), `"status":"refunded"`) {

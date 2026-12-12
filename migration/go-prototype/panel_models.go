@@ -8,6 +8,7 @@ import (
 )
 
 type panelClient struct {
+	ID                string `json:"id"`
 	InboundID         int64  `json:"inbound_id"`
 	Name              string `json:"name"`
 	Enabled           *bool  `json:"enabled"`
@@ -24,6 +25,7 @@ type panelClient struct {
 }
 
 type panelConfigClient struct {
+	ID     string `json:"id"`
 	Email  string `json:"email"`
 	Enable *bool  `json:"enable"`
 	Quota  *int64 `json:"totalGB"`
@@ -97,7 +99,7 @@ func normalizePanelClients(id int64, config []panelConfigClient, stats []panelSt
 	clients := make([]panelClient, 0, len(config))
 	for _, entry := range config {
 		name := strings.ToLower(entry.Email)
-		item := panelClient{InboundID: id, Name: entry.Email, Enabled: entry.Enable, Online: "unavailable"}
+		item := panelClient{ID: entry.ID, InboundID: id, Name: entry.Email, Enabled: entry.Enable, Online: "unavailable"}
 		if entry.Email != "" && counts[name] == 1 {
 			item.UsedBytes = usage[name]
 		}

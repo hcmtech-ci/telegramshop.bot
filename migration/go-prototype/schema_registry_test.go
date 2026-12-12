@@ -87,12 +87,16 @@ func TestVersionAwareArchives(t *testing.T) {
 		t.Fatal(err)
 	}
 	phaseEServerGroups := archive(phaseC, "phase-e-plus-server-groups.enc")
+	if err := migrateCapacity(ctx, open(phaseC, "shop.sqlite3")); err != nil {
+		t.Fatal(err)
+	}
+	phaseEPlusCapacity := archive(phaseC, "phase-e-plus-capacity.enc")
 	baseline := archive(phaseB, "phase-b.enc")
 	python, err := os.ReadFile(filepath.Join(source, "backup.enc"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, token := range map[string]string{"python": string(python), "phase-b": baseline, "phase-c-finance": finance, "phase-c-checkout": carbon, "phase-d-panels": phaseD, "phase-d-provisioning": phaseDProvisioning, "phase-d-monitoring": phaseDMonitoring, "phase-e-telegram": phaseETelegram, "phase-e-plus-server-groups": phaseEServerGroups} {
+	for name, token := range map[string]string{"python": string(python), "phase-b": baseline, "phase-c-finance": finance, "phase-c-checkout": carbon, "phase-d-panels": phaseD, "phase-d-provisioning": phaseDProvisioning, "phase-d-monitoring": phaseDMonitoring, "phase-e-telegram": phaseETelegram, "phase-e-plus-server-groups": phaseEServerGroups, "phase-e-plus-capacity": phaseEPlusCapacity} {
 		t.Run(name, func(t *testing.T) {
 			before := filepath.Join(t.TempDir(), "before.enc")
 			halt := errors.New("leave marker after committing the versioned restore")
@@ -112,12 +116,12 @@ func TestVersionAwareArchives(t *testing.T) {
 			}
 			db := open(phaseC, "shop.sqlite3")
 			version, err := identifySchema(ctx, db, "shop.sqlite3")
-			if err != nil || version.version != 11 || version.fingerprint != serverGroupsShopSchema {
+			if err != nil || version.version != 12 || version.fingerprint != capacityShopSchema {
 				t.Fatal(version, err)
 			}
 			var wallet, ledger int
 			want, operations := 6000, 0
-			if name == "phase-c-checkout" || name == "phase-d-panels" || name == "phase-d-provisioning" || name == "phase-d-monitoring" || name == "phase-e-telegram" || name == "phase-e-plus-server-groups" {
+			if name == "phase-c-checkout" || name == "phase-d-panels" || name == "phase-d-provisioning" || name == "phase-d-monitoring" || name == "phase-e-telegram" || name == "phase-e-plus-server-groups" || name == "phase-e-plus-capacity" {
 				want, operations = 3000, 1
 			}
 			if err := db.QueryRow("SELECT balance,(SELECT sum(delta) FROM ledger WHERE user_id=41) FROM users WHERE id=41").Scan(&wallet, &ledger); err != nil || wallet != want || ledger != wallet {

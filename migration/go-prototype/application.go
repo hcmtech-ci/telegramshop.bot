@@ -33,6 +33,7 @@ type appConfig struct {
 	panelCache                             *panelReadCache
 	monitors                               *monitorReads
 	targetValidator                        targetValidator
+	capacity                               *capacityService
 }
 
 func readAppConfig(get func(string) string) (appConfig, error) {
@@ -125,7 +126,7 @@ func applicationRouter(store securityStore, config appConfig, clock func() time.
 	})
 	mux.Handle("/", securityAPI(store, config.origin, config.trusted, clock, notify...))
 	if config.finance != nil {
-		finance := financeStore{config.finance, store}
+		finance := financeStore{shop: config.finance, security: store, capacity: config.capacity}
 		connect := config.panelConnect
 		if connect == nil {
 			connect = newXUIClient
@@ -142,6 +143,9 @@ func applicationRouter(store securityStore, config appConfig, clock func() time.
 		if monitors == nil {
 			monitors = &monitorReads{cache: map[int64]cachedMonitor{}, slots: make(chan struct{}, 4)}
 		}
+		if finance.capacity == nil {
+			finance.capacity = &capacityService{shop: config.finance, panels: panels, cache: cache, now: clock}
+		}
 		provision := config.provision
 		if provision == nil {
 			provision = xuiProvision{panels, cache}
@@ -153,6 +157,7 @@ func applicationRouter(store securityStore, config appConfig, clock func() time.
 		mountFinance(mux, finance, config.origin, clock, provision, renewal)
 		mountPanels(mux, store, panels, cache, monitors, clock, config.origin)
 		mountServerGroups(mux, store, config.finance, clock, config.origin)
+		mountCapacity(mux, store, config.finance, finance.capacity, clock, config.origin)
 		if config.botToken != "" {
 			validator := config.targetValidator
 			if validator == nil {
@@ -203,6 +208,9 @@ func runApplication() error {
 		if err := migratePanelMonitoring(ctx, shop); err != nil {
 			return err
 		}
+		if err := migrateCapacity(ctx, shop); err != nil {
+			return err
+		}
 		if config.telegramEnabled {
 			if err := migrateTelegram(ctx, shop); err != nil {
 				return err
@@ -214,9 +222,6 @@ func runApplication() error {
 			if err := bot.recoverBroadcasts(ctx, time.Now()); err != nil {
 				return err
 			}
-		}
-		if err := migrateServerGroups(ctx, shop); err != nil {
-			return err
 		}
 		if err := recoverInterruptedProvisioning(ctx, shop, time.Now()); err != nil {
 			return err
@@ -231,6 +236,7 @@ func runApplication() error {
 		}
 		config.panelStore = panelStore{db: shop, key: config.key, private: config.panelPrivate, connect: connect}
 		config.panelCache = &panelReadCache{clients: map[int64]cachedPanelClient{}}
+		config.capacity = &capacityService{shop: shop, panels: config.panelStore, cache: config.panelCache, now: time.Now}
 		config.monitors = &monitorReads{cache: map[int64]cachedMonitor{}, slots: make(chan struct{}, 2)}
 	}
 	if config.financeEnabled {
@@ -241,6 +247,7 @@ func runApplication() error {
 			go worker.run(ctx)
 			if config.telegramEnabled {
 				bot := newGoTelegramBot(config.finance, security, config.panelStore, config.panelCache, config.botToken)
+				bot.capacity = config.capacity
 				bot.miniAppURL = config.miniAppURL
 				bot.reminderInterval = config.reminderInterval
 				bot.lowQuotaPercent = config.lowQuotaPercent

@@ -21,7 +21,7 @@ func TestFinancialTransactions(t *testing.T) {
 		return db
 	}
 	shop, admin := open("shop.sqlite3"), open("admin.sqlite3")
-	service := financeStore{shop, securityStore{admin, ""}}
+	service := financeStore{shop: shop, security: securityStore{admin, ""}}
 	ctx, now := context.Background(), time.Now()
 	for i := 0; i < 2; i++ {
 		if err := migrateFinance(ctx, shop); err != nil {

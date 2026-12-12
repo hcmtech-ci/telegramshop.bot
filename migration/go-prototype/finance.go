@@ -18,6 +18,7 @@ var (
 type financeStore struct {
 	shop     *sql.DB
 	security securityStore
+	capacity *capacityService
 }
 
 func migrateFinance(ctx context.Context, shop *sql.DB) error {

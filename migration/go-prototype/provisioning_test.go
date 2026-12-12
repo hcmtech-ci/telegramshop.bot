@@ -44,7 +44,7 @@ func TestCheckoutAndReconciliation(t *testing.T) {
 	if err := migrateProvisioningTargets(ctx, shop); err != nil {
 		t.Fatal(err)
 	}
-	s := financeStore{shop, securityStore{admin, ""}}
+	s := financeStore{shop: shop, security: securityStore{admin, ""}}
 	token, err := s.security.login(ctx, "fixture-owner", "fixture-only-owner", "", now)
 	if err != nil {
 		t.Fatal(err)

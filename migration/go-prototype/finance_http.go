@@ -140,8 +140,10 @@ func financialResponse(w http.ResponseWriter, err error) {
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(err, errConflict), errors.Is(err, errFunds):
+	case errors.Is(err, errConflict), errors.Is(err, errFunds), errors.Is(err, errCapacityFull):
 		http.Error(w, "financial operation conflicts with current state", 409)
+	case errors.Is(err, errCapacityUnavailable):
+		http.Error(w, "capacity data unavailable", 503)
 	case errors.Is(err, errInvalid):
 		http.Error(w, "invalid financial operation", 400)
 	case errors.Is(err, sql.ErrNoRows):

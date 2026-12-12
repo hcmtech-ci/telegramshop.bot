@@ -151,6 +151,31 @@ func (s financeStore) checkoutWithTarget(ctx context.Context, customer, plan, qu
 		return 0, errInvalid
 	}
 	id := fmt.Sprintf("checkout:%d:%s", customer, key)
+	var capacityRemote *remotePanelCapacity
+	if panel > 0 && s.capacity != nil {
+		var priorPlan, priorAmount, priorPanel, priorInbound int64
+		var priorOrder int64
+		err := s.shop.QueryRowContext(ctx, `SELECT o.id,o.plan_id,o.amount,coalesce(p.panel_id,0),coalesce(p.inbound_id,0)
+			FROM orders o JOIN go_provisioning_operations p ON p.order_id=o.id WHERE o.checkout_token=? AND o.user_id=?`, id, customer).
+			Scan(&priorOrder, &priorPlan, &priorAmount, &priorPanel, &priorInbound)
+		if err == nil {
+			if priorPlan != plan || priorAmount != quotedMMK || priorPanel != panel || priorInbound != inbound {
+				return 0, errConflict
+			}
+			return priorOrder, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+		remote, err := s.capacity.remote(ctx, panel)
+		if err != nil || now.Before(remote.ReadAt) || now.Sub(remote.ReadAt) > capacityFreshness {
+			return 0, errCapacityUnavailable
+		}
+		if _, err := s.capacity.buildView(ctx, remote); err != nil {
+			return 0, errCapacityUnavailable
+		}
+		capacityRemote = &remote
+	}
 	var order int64
 	var panelValue, inboundValue any
 	if panel > 0 {
@@ -187,6 +212,10 @@ func (s financeStore) checkoutWithTarget(ctx context.Context, customer, plan, qu
 		if err != nil {
 			return err
 		}
+		var customerName string
+		_ = c.QueryRowContext(ctx, `SELECT coalesce(name,'') FROM users WHERE id=?`, customer).Scan(&customerName)
+		email := assignedClientEmail(customerName, customer, hashText(id))
+		subID := "s" + hashText(id)[:31]
 		row, err := c.ExecContext(ctx, `INSERT INTO orders(user_id,plan,months,devices,amount,status,created,plan_id,quota_gb,validity_days,price_mmk,device_limit,checkout_token)
 		 VALUES(?,?,0,?,?,'awaiting_admin',?,?,?,?,?,?,?)`, customer, name, devices, price, stamp, plan, quota, days, price, devices, id)
 		if err != nil {
@@ -203,8 +232,17 @@ func (s financeStore) checkoutWithTarget(ctx context.Context, customer, plan, qu
 		if _, err := c.ExecContext(ctx, `INSERT INTO go_financial_actions VALUES(?,?,?,?,?,?,?,?)`, id, "reservation", order, 0, -price, "Order funds reserved", stamp, ledger); err != nil {
 			return err
 		}
+		if capacityRemote != nil {
+			if _, err = c.ExecContext(ctx, `INSERT INTO go_provisioning_operations(operation_id,order_id,client_id,panel_id,inbound_id,state,updated_at,client_email,subscription_id) VALUES(?,?,?,?,?,'reserved',?,?,?)`, id, order, client, panelValue, inboundValue, stamp, email, subID); err != nil {
+				return err
+			}
+			return reserveCapacityTx(ctx, c, *capacityRemote, id, inbound, client, email, now)
+		}
 		_, err = c.ExecContext(ctx, `INSERT INTO go_provisioning_operations(operation_id,order_id,client_id,panel_id,inbound_id,state,updated_at) VALUES(?,?,?,?,?,'reserved',?)`, id, order, client, panelValue, inboundValue, stamp)
-		return err
+		if err != nil {
+			return fmt.Errorf("reserve provisioning operation: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return 0, err
@@ -215,6 +253,44 @@ func (s financeStore) checkoutWithTarget(ctx context.Context, customer, plan, qu
 func (s financeStore) processProvision(ctx context.Context, token string, order, panel, inbound int64, reconcile bool, remote provisionRemote, now time.Time, telegramActor ...int64) error {
 	if order < 1 || remote == nil || (!reconcile && (panel < 1 || inbound < 1)) {
 		return errInvalid
+	}
+	var capacityRemote *remotePanelCapacity
+	if s.capacity != nil && !reconcile {
+		var operationID, clientID, state string
+		var targetPanel, targetInbound int64
+		if err := s.shop.QueryRowContext(ctx, `SELECT operation_id,client_id,state,coalesce(panel_id,0),coalesce(inbound_id,0) FROM go_provisioning_operations WHERE order_id=?`, order).
+			Scan(&operationID, &clientID, &state, &targetPanel, &targetInbound); err != nil {
+			return err
+		}
+		if state == "completed" || state == "refunded" {
+			return nil
+		}
+		if targetPanel == 0 {
+			targetPanel, targetInbound = panel, inbound
+		}
+		var heldPanel, heldInbound int64
+		var heldClient, heldState string
+		err := s.shop.QueryRowContext(ctx, `SELECT panel_id,inbound_id,client_id,state FROM capacity_reservations WHERE operation_id=?`, operationID).
+			Scan(&heldPanel, &heldInbound, &heldClient, &heldState)
+		if err == nil {
+			if heldPanel != targetPanel || heldInbound != targetInbound || heldClient != clientID || heldState == "released" {
+				return errConflict
+			}
+		} else if errors.Is(err, sql.ErrNoRows) {
+			remote, readErr := s.capacity.remote(ctx, targetPanel)
+			if readErr != nil || now.Before(remote.ReadAt) || now.Sub(remote.ReadAt) > capacityFreshness {
+				return errCapacityUnavailable
+			}
+			if target, ok := remote.ByInbound[targetInbound]; !ok || !target.Eligible {
+				return errCapacityUnavailable
+			}
+			if _, err := s.capacity.buildView(ctx, remote); err != nil {
+				return errCapacityUnavailable
+			}
+			capacityRemote = &remote
+		} else {
+			return err
+		}
 	}
 	var op provisionOperation
 	var actor, telegram int64
@@ -290,6 +366,18 @@ func (s financeStore) processProvision(ctx context.Context, token string, order,
 			}
 			op.PanelID, op.InboundID = panel, inbound
 		}
+		if s.capacity != nil && !reconcile {
+			if capacityRemote != nil {
+				if err := reserveCapacityTx(ctx, c, *capacityRemote, op.ID, op.InboundID, op.ClientID, op.Email, now); err != nil {
+					return err
+				}
+			} else {
+				heldPanel, heldInbound, heldClient, heldState, err := capacityReservationState(ctx, c, op.ID)
+				if err != nil || heldPanel != op.PanelID || heldInbound != op.InboundID || heldClient != op.ClientID || heldState == "released" {
+					return errCapacityUnavailable
+				}
+			}
+		}
 		if _, err := c.ExecContext(ctx, `UPDATE go_provisioning_operations SET state='working',panel_id=?,inbound_id=?,client_email=?,subscription_id=?,target_expiry_ms=?,updated_at=? WHERE order_id=?`, op.PanelID, op.InboundID, op.Email, op.SubID, op.ExpiryMS, stamp, order); err != nil {
 			return err
 		}
@@ -348,6 +436,15 @@ func (s financeStore) finalizeProvision(ctx context.Context, op provisionOperati
 		if _, err := c.ExecContext(ctx, `UPDATE go_provisioning_operations SET state=?,updated_at=? WHERE order_id=?`, target, stamp, op.OrderID); err != nil {
 			return err
 		}
+		capacityState := "uncertain"
+		if target == "completed" {
+			capacityState = "confirmed"
+		} else if target == "refunded" {
+			capacityState = "released"
+		}
+		if err := setReservationState(ctx, c, op.ID, capacityState, stamp); err != nil {
+			return err
+		}
 		if _, err := c.ExecContext(ctx, `UPDATE orders SET status=?,panel_id=?,inbound_id=?,client_info=coalesce(?,client_info) WHERE id=?`, orderStatus, op.PanelID, op.InboundID, clientInfo, op.OrderID); err != nil {
 			return err
 		}
@@ -369,7 +466,15 @@ func recoverInterruptedProvisioning(ctx context.Context, shop *sql.DB, now time.
 		if _, err := c.ExecContext(ctx, `UPDATE orders SET status='reconciliation_required' WHERE id IN (SELECT order_id FROM go_provisioning_operations WHERE state='working')`); err != nil {
 			return err
 		}
-		_, err := c.ExecContext(ctx, `UPDATE go_provisioning_operations SET state='unknown',updated_at=? WHERE state='working'`, now.UTC().Format(time.RFC3339Nano))
+		stamp := now.UTC().Format(time.RFC3339Nano)
+		if _, err := c.ExecContext(ctx, `UPDATE go_provisioning_operations SET state='unknown',updated_at=? WHERE state='working'`, stamp); err != nil {
+			return err
+		}
+		present, err := capacityReservationsExist(ctx, c)
+		if err != nil || !present {
+			return err
+		}
+		_, err = c.ExecContext(ctx, `UPDATE capacity_reservations SET state='uncertain',updated_at=? WHERE state='reserved' AND operation_id IN (SELECT operation_id FROM go_provisioning_operations WHERE state='unknown')`, stamp)
 		return err
 	})
 }
@@ -417,6 +522,9 @@ func (s financeStore) cancelReservedOrder(ctx context.Context, token string, ord
 			return err
 		}
 		if _, err := c.ExecContext(ctx, `UPDATE go_provisioning_operations SET state='refunded',updated_at=? WHERE order_id=?`, stamp, order); err != nil {
+			return err
+		}
+		if err := setReservationState(ctx, c, operation, "released", stamp); err != nil {
 			return err
 		}
 		if _, err := c.ExecContext(ctx, `UPDATE orders SET status='cancelled' WHERE id=?`, order); err != nil {

@@ -105,6 +105,27 @@ func (s financeStore) reserveManualIssue(ctx context.Context, token string, issu
 	var quote manualIssueQuote
 	var orderID int64
 	var state string
+	var capacityRemote *remotePanelCapacity
+	if s.capacity != nil {
+		var encoded string
+		var existingOrder int64
+		if err := s.shop.QueryRowContext(ctx, `SELECT quote,status,coalesce(order_id,0) FROM manual_key_issues WHERE id=?`, issueID).Scan(&encoded, &state, &existingOrder); err != nil {
+			return quote, 0, "", err
+		}
+		if state == "draft" {
+			if json.Unmarshal([]byte(encoded), &quote) != nil || quote.validate() != nil {
+				return quote, 0, "", errInvalid
+			}
+			remote, err := s.capacity.remote(ctx, quote.PanelID)
+			if err != nil || now.Before(remote.ReadAt) || now.Sub(remote.ReadAt) > capacityFreshness {
+				return quote, 0, state, errCapacityUnavailable
+			}
+			if _, err := s.capacity.buildView(ctx, remote); err != nil {
+				return quote, 0, state, errCapacityUnavailable
+			}
+			capacityRemote = &remote
+		}
+	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	err := financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
 		var actor, telegram int64
@@ -153,6 +174,17 @@ func (s financeStore) reserveManualIssue(ctx context.Context, token string, issu
 		if err := c.QueryRowContext(ctx, `SELECT enabled FROM panels WHERE id=?`, quote.PanelID).Scan(&enabled); err != nil || enabled != 1 {
 			return errInvalid
 		}
+		clientID, err := operationUUID()
+		if err != nil {
+			return err
+		}
+		email := assignedClientEmail(quote.Name, quote.UserID, hashText("manual:"+quote.Nonce))
+		subscriptionID := "s" + hashText("manual:" + quote.Nonce)[:31]
+		if capacityRemote != nil {
+			if err := reserveCapacityTx(ctx, c, *capacityRemote, "manual:"+quote.Nonce, quote.Inbound, clientID, email, now); err != nil {
+				return err
+			}
+		}
 		if _, err := c.ExecContext(ctx, `INSERT INTO users(id,name,username,created) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING`, quote.UserID, quote.Name, quote.Username, stamp); err != nil {
 			return err
 		}
@@ -173,11 +205,7 @@ func (s financeStore) reserveManualIssue(ctx context.Context, token string, issu
 				return err
 			}
 		}
-		clientID, err := operationUUID()
-		if err != nil {
-			return err
-		}
-		if _, err := c.ExecContext(ctx, `INSERT INTO go_provisioning_operations(operation_id,order_id,client_id,panel_id,inbound_id,state,updated_at) VALUES(?,?,?,?,?,'reserved',?)`, "manual:"+quote.Nonce, orderID, clientID, quote.PanelID, quote.Inbound, stamp); err != nil {
+		if _, err := c.ExecContext(ctx, `INSERT INTO go_provisioning_operations(operation_id,order_id,client_id,panel_id,inbound_id,state,updated_at,client_email,subscription_id) VALUES(?,?,?,?,?,'reserved',?,?,?)`, "manual:"+quote.Nonce, orderID, clientID, quote.PanelID, quote.Inbound, stamp, email, subscriptionID); err != nil {
 			return err
 		}
 		if _, err := c.ExecContext(ctx, `UPDATE manual_key_issues SET status='reserved',order_id=? WHERE id=? AND status='draft'`, orderID, issueID); err != nil {

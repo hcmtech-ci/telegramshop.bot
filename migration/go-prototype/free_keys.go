@@ -13,7 +13,15 @@ import (
 
 func recoverInterruptedRedeems(ctx context.Context, shop *sql.DB, now time.Time) error {
 	return financeTransaction(ctx, shop, func(c *sql.Conn) error {
-		_, err := c.ExecContext(ctx, `UPDATE go_free_key_operations SET state='unknown',updated_at=? WHERE state='working'`, now.UTC().Format(time.RFC3339Nano))
+		stamp := now.UTC().Format(time.RFC3339Nano)
+		if _, err := c.ExecContext(ctx, `UPDATE go_free_key_operations SET state='unknown',updated_at=? WHERE state='working'`, stamp); err != nil {
+			return err
+		}
+		present, err := capacityReservationsExist(ctx, c)
+		if err != nil || !present {
+			return err
+		}
+		_, err = c.ExecContext(ctx, `UPDATE capacity_reservations SET state='uncertain',updated_at=? WHERE state='reserved' AND operation_id IN (SELECT operation_id FROM go_free_key_operations WHERE state='unknown')`, stamp)
 		return err
 	})
 }
@@ -119,6 +127,29 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 	var op provisionOperation
 	var freeID int64
 	stamp := b.now().UTC().Format(time.RFC3339Nano)
+	var capacityRemote *remotePanelCapacity
+	if b.capacity != nil {
+		var panel, inbound int64
+		var existingState string
+		err := b.shop.QueryRowContext(ctx, `SELECT coalesce(f.panel_id,0),coalesce(f.inbound_id,0),coalesce((SELECT o.state FROM go_free_key_operations o WHERE o.code=r.code),'')
+			FROM redeem_codes r JOIN free_keys f ON f.id=r.free_key_id WHERE r.code=? AND f.deleted_at IS NULL`, code).Scan(&panel, &inbound, &existingState)
+		if err != nil {
+			return err
+		}
+		if existingState == "" || existingState == "failed" && !reconcile {
+			remote, readErr := b.capacity.remote(ctx, panel)
+			if readErr != nil || b.now().Before(remote.ReadAt) || b.now().Sub(remote.ReadAt) > capacityFreshness {
+				return errCapacityUnavailable
+			}
+			if target, ok := remote.ByInbound[inbound]; !ok || !target.Eligible {
+				return errCapacityUnavailable
+			}
+			if _, err := b.capacity.buildView(ctx, remote); err != nil {
+				return errCapacityUnavailable
+			}
+			capacityRemote = &remote
+		}
+	}
 	err := financeTransaction(ctx, b.shop, func(c *sql.Conn) error {
 		var exists bool
 		var usedBy sql.NullInt64
@@ -139,6 +170,11 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
  FROM go_free_key_operations o JOIN free_keys f ON f.id=o.free_key_id WHERE o.code=?`, code).
 				Scan(&op.ID, &freeID, &op.Customer, &op.ClientID, &op.Email, &op.SubID, &op.PanelID, &op.InboundID, &op.ExpiryMS, &op.State, &op.DeviceLimit, &op.ValidityDays)
 			op.QuotaBytes = 0
+			if err == nil && capacityRemote != nil && op.State == "failed" {
+				if err := reserveCapacityTx(ctx, c, *capacityRemote, op.ID, op.InboundID, op.ClientID, op.Email, b.now()); err != nil {
+					return err
+				}
+			}
 			return err
 		}
 		if active != 1 || useCount >= usageLimit || usedBy.Valid && usedBy.Int64 != customer || days < 1 || devices < 1 || panel < 1 || inbound < 1 {
@@ -182,6 +218,11 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 		if _, err := c.ExecContext(ctx, `INSERT INTO go_free_key_operations(operation_id,code,free_key_id,customer_id,client_id,client_email,subscription_id,panel_id,inbound_id,expiry_ms,state,updated_at)
  VALUES(?,?,?,?,?,?,?,?,?,?,'reserved',?)`, id, code, freeID, customer, clientID, email, subID, panel, inbound, expires, stamp); err != nil {
 			return err
+		}
+		if capacityRemote != nil {
+			if err := reserveCapacityTx(ctx, c, *capacityRemote, id, inbound, clientID, email, b.now()); err != nil {
+				return err
+			}
 		}
 		if _, err := c.ExecContext(ctx, `INSERT INTO go_redeem_events(code,free_key_id,customer_id,action,created_at) VALUES(?,?,?,'claimed',?)`, code, freeID, customer, stamp); err != nil {
 			return err
@@ -285,6 +326,15 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 			}
 		}
 		if _, err := c.ExecContext(ctx, "UPDATE go_free_key_operations SET state=?,updated_at=? WHERE operation_id=?", state, stamp, op.ID); err != nil {
+			return err
+		}
+		capacityState := "uncertain"
+		if state == "completed" {
+			capacityState = "confirmed"
+		} else if state == "failed" {
+			capacityState = "released"
+		}
+		if err := setReservationState(ctx, c, op.ID, capacityState, stamp); err != nil {
 			return err
 		}
 		action := "reconciled"

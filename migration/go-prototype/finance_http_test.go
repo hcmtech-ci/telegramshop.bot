@@ -32,7 +32,7 @@ func TestFinanceRoutes(t *testing.T) {
 	}
 	shop, admin := open("shop.sqlite3"), open("admin.sqlite3")
 	ctx := context.Background()
-	if err := migrateProvisioningTargets(ctx, shop); err != nil {
+	if err := migrateCapacity(ctx, shop); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -40,8 +40,11 @@ func TestFinanceRoutes(t *testing.T) {
 	const fakeBot = "mock-fixture-bot-token"
 	provider := &mockProvision{result: remoteSucceeded}
 	renewal := &mockRenewal{outcome: remoteSucceeded, before: renewalEvidence{"fixture-client", renewalSnapshot{Quota: 30 << 30, Expiry: now.UnixMilli() + dayMS, Up: 16, Down: 32}}}
+	capacity := &capacityService{shop: shop, now: func() time.Time { return now }, read: func(ctx context.Context, panelID int64) (remotePanelCapacity, error) {
+		return syntheticCapacityRead(panelID, 13, 0, now)(ctx, panelID)
+	}}
 	var fixturePanelID int64
-	handler := applicationRouter(securityStore{admin, ""}, appConfig{origin: origin, finance: shop, botToken: fakeBot, provision: provider, renewal: renewal,
+	handler := applicationRouter(securityStore{admin, ""}, appConfig{origin: origin, finance: shop, capacity: capacity, botToken: fakeBot, provision: provider, renewal: renewal,
 		targetValidator: targetValidatorFunc(func(_ context.Context, panel, inbound int64) error {
 			if panel == fixturePanelID && inbound == 13 {
 				return nil
@@ -150,6 +153,10 @@ func TestFinanceRoutes(t *testing.T) {
 		t.Fatal(res.Code, res.Body.String())
 	}
 	order := result["order_id"]
+	var initialReservation string
+	if err := shop.QueryRow(`SELECT state FROM capacity_reservations WHERE operation_id=?`, fmt.Sprintf("checkout:%d:%s", 41, "fixture-order")).Scan(&initialReservation); err != nil || initialReservation != "reserved" {
+		t.Fatal("checkout did not reserve target capacity atomically", initialReservation, err)
+	}
 	badTarget := url.Values{}
 	for key, values := range checkout {
 		badTarget[key] = append([]string(nil), values...)
@@ -193,6 +200,9 @@ func TestFinanceRoutes(t *testing.T) {
 	orderAction.Set("decision", "reconcile")
 	if call("POST", adminOrder, origin, orderAction, cookie).Code != 204 {
 		t.Fatal("order not reconciled by Admin")
+	}
+	if err := shop.QueryRow(`SELECT state FROM capacity_reservations WHERE operation_id=?`, fmt.Sprintf("checkout:%d:%s", 41, "fixture-order")).Scan(&initialReservation); err != nil || initialReservation != "confirmed" {
+		t.Fatal("verified checkout provisioning did not confirm the capacity reservation", initialReservation, err)
 	}
 	if res := customerCall("GET", "/api/customer/keys/order/"+order, 41, nil, false); res.Code != 200 || !strings.Contains(res.Body.String(), "vless://synthetic") {
 		t.Fatal("key not available to owner", res.Code)

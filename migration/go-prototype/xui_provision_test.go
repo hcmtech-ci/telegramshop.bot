@@ -150,7 +150,7 @@ func TestXUIProvisionSettlesOnlyAfterVerifiedReadback(t *testing.T) {
 	panels := panelStore{db: shop, key: f.Key, connect: connect}
 	cache := &panelReadCache{clients: map[int64]cachedPanelClient{}}
 	provider := xuiProvision{panels, cache}
-	finance := financeStore{shop, securityStore{admin, f.Key}}
+	finance := financeStore{shop: shop, security: securityStore{admin, f.Key}}
 	owner, err := finance.security.login(ctx, "fixture-owner", "fixture-only-owner", "", now)
 	if err != nil {
 		t.Fatal(err)

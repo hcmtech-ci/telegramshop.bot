@@ -267,7 +267,7 @@ func TestTelegramAdminWalletAndManualIssueUseDurableServices(t *testing.T) {
 	if _, err := shop.Exec(`INSERT INTO panels(id,name,base_url,username,password_enc,share_host,created,enabled) VALUES(8,'fixture','https://panel.fixture.test','','','vpn.fixture.test','fixture',1)`); err != nil {
 		t.Fatal(err)
 	}
-	store := financeStore{shop, securityStore{db: admin}}
+	store := financeStore{shop: shop, security: securityStore{db: admin}}
 	if err := store.adjustWallet(ctx, "", "tg-adjust-1", 41, 125, "verified fixture adjustment", now, 901); err != nil {
 		t.Fatal(err)
 	}

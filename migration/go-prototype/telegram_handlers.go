@@ -193,6 +193,7 @@ type goTelegramBot struct {
 	api              *telegramAPI
 	panels           panelStore
 	cache            *panelReadCache
+	capacity         *capacityService
 	now              func() time.Time
 	miniAppURL       string
 	reminderInterval time.Duration
@@ -663,7 +664,7 @@ func (b goTelegramBot) confirmWalletAdjustment(ctx context.Context, chat, adminI
 	if json.Unmarshal([]byte(raw), &flow) != nil || flow.Token != nonce || flow.CustomerID <= 0 || flow.Delta == 0 || flow.Reason == "" {
 		return b.api.sendText(ctx, chat, b.template(ctx, "wallet_preview_invalid", "Wallet ပြင်ဆင်မှု preview မမှန်ပါ။", nil), nil)
 	}
-	store := financeStore{b.shop, b.admin}
+	store := financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}
 	if err := store.adjustWallet(ctx, "", nonce, flow.CustomerID, flow.Delta, flow.Reason, b.now(), adminID); err != nil {
 		return b.api.sendText(ctx, chat, b.template(ctx, "wallet_adjustment_failed", "Wallet ကို မပြင်ဆင်နိုင်ပါ။ လက်ကျန်ကိုစစ်ပြီး preview အသစ်ပြန်လုပ်ပါ။", nil), nil)
 	}
@@ -790,7 +791,7 @@ func (b goTelegramBot) prepareManualIssue(ctx context.Context, chat, adminID int
 		return b.api.sendText(ctx, chat, b.template(ctx, "issue_target_stale", "ရွေးထားသော Panel သို့မဟုတ် Inbound မရရှိနိုင်တော့ပါ။", nil), nil)
 	}
 	quote := manualIssueQuote{Nonce: nonce, UserID: flow.CustomerID, Name: flow.Name, Username: flow.Username, PlanID: flow.PlanID, Plan: flow.PlanName, QuotaGB: flow.QuotaGB, Days: flow.Days, Devices: flow.Devices, Price: flow.Price, Amount: flow.Amount, PanelID: panelID, Inbound: inboundID}
-	store := financeStore{b.shop, b.admin}
+	store := financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}
 	issueID, err := store.previewManualIssue(ctx, "", quote, b.now(), adminID)
 	if err != nil {
 		return b.api.sendText(ctx, chat, b.template(ctx, "issue_preview_failed", "Key ထုတ်ပေးမှု preview မဖန်တီးနိုင်ပါ။", nil), nil)
@@ -820,7 +821,7 @@ func (b goTelegramBot) confirmManualIssue(ctx context.Context, chat, adminID, is
 	if err := b.shop.QueryRowContext(ctx, "SELECT coalesce(order_id,0),status FROM manual_key_issues WHERE id=? AND actor_id=?", issueID, actor.ID).Scan(&orderID, &status); err != nil {
 		return b.api.sendText(ctx, chat, b.template(ctx, "issue_not_available", "ဤ Admin အကောင့်အတွက် Key ကိုယ်တိုင်ထုတ်ပေးခွင့် မရှိပါ။", nil), nil)
 	}
-	store := financeStore{b.shop, b.admin}
+	store := financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}
 	if !reconcile {
 		_, orderID, _, err = store.reserveManualIssue(ctx, "", issueID, b.now(), adminID)
 		if err != nil {
@@ -1300,10 +1301,10 @@ func (b goTelegramBot) confirmAdminOrder(ctx context.Context, chat, telegramID, 
 		return b.api.sendText(ctx, chat, b.template(ctx, "telegram_permission_denied", "ဤလုပ်ဆောင်ချက်အတွက် ခွင့်ပြုချက်မရှိပါ။", nil), nil)
 	}
 	provider := xuiProvision{b.panels, b.cache}
-	if err := (financeStore{b.shop, b.admin}).processProvision(ctx, "", orderID, panelID, inboundID, reconcile, provider, b.now(), telegramID); err != nil {
+	if err := (financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}).processProvision(ctx, "", orderID, panelID, inboundID, reconcile, provider, b.now(), telegramID); err != nil {
 		return b.api.sendText(ctx, chat, b.template(ctx, "admin_order_provision_incomplete", "Provisioning မပြီးသေးပါ။ Remote ရလဒ် မသေချာပါက ထပ်မကြိုးစားမီ Reconcile ဖြင့် ပြန်စစ်ပါ။", nil), nil)
 	}
-	if err := (financeStore{b.shop, b.admin}).syncManualIssue(ctx, orderID, b.now()); err != nil {
+	if err := (financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}).syncManualIssue(ctx, orderID, b.now()); err != nil {
 		return err
 	}
 	var state string
@@ -1687,7 +1688,7 @@ func (b goTelegramBot) handleCallbackAction(ctx context.Context, updateID int64,
 		if err != nil || order < 1 {
 			return errInvalid
 		}
-		if err := (financeStore{b.shop, b.admin}).cancelReservedOrder(ctx, "", order, b.now(), q.From.ID); err != nil {
+		if err := (financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}).cancelReservedOrder(ctx, "", order, b.now(), q.From.ID); err != nil {
 			return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "admin_order_reject_failed", "Order ကို ငြင်းပယ်၍မရပါ။ လုံခြုံစွာ ကြိုတင်နုတ်ယူထားသော Order ကိုသာ ပြန်အမ်းနိုင်ပါသည်။", nil), nil)
 		}
 		return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "admin_order_rejected", "Order ကို ငြင်းပယ်ပြီး Customer ပြန်အမ်းငွေကို စီစဉ်ထားပါသည်။", nil), nil)
@@ -2171,7 +2172,7 @@ func (b goTelegramBot) placeOrder(ctx context.Context, chat, user int64, updateI
 		return b.api.sendText(ctx, chat, b.template(ctx, "customer_plan_changed", "Plan ပြောင်းလဲသွားပါပြီ။ ပြန်ရွေးချယ်ပါ။", nil), nil)
 	}
 	key := fmt.Sprintf("telegram:%d:%d", user, updateID)
-	order, err := (financeStore{b.shop, b.admin}).checkoutTargeted(ctx, user, plan, price, key, target.panelID, target.inboundID, b.now())
+	order, err := (financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}).checkoutTargeted(ctx, user, plan, price, key, target.panelID, target.inboundID, b.now())
 	if err != nil {
 		if errors.Is(err, errFunds) {
 			return b.api.sendText(ctx, chat, b.template(ctx, "customer_wallet_insufficient", "Wallet လက်ကျန်မလုံလောက်ပါ။ ငွေဖြည့်ပြီး ပြန်ကြိုးစားပါ။", nil), nil)
