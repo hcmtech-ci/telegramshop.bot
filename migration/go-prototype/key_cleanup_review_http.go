@@ -106,7 +106,7 @@ func cleanupReviewWriteHandler(shop *sql.DB, security securityStore, clock func(
 			return
 		}
 		switch next {
-		case "pending_review", "reviewed", "deferred", "rejected", "awaiting_external_verification", "manual_intervention":
+		case "pending_review", "reviewed", "deferred", "rejected", "awaiting_remote_status", "manual_intervention":
 		default:
 			capacityResponse(w, errInvalid)
 			return
@@ -130,16 +130,16 @@ func cleanupReviewWriteHandler(shop *sql.DB, security securityStore, clock func(
 				coalesce((SELECT max(id) FROM key_cleanup_review_events WHERE key_kind=? AND key_id=?),0)`, kind, id, kind, id, kind, id).Scan(&prior, &owner, &currentRevision); err != nil {
 				return err
 			}
-			if prior != expected || currentRevision != revision || owner != "" && owner != key.Operation || prior == "confirmed_deletion" {
+			if publicRetentionState(prior) != expected || currentRevision != revision || owner != "" && owner != key.Operation || prior == "confirmed_deletion" {
 				return errConflict
 			}
-			if prior == next {
+			if publicRetentionState(prior) == next {
 				return nil
 			}
-			if prior == "none" && next != "pending_review" || next == "awaiting_external_verification" && prior != "reviewed" {
+			if prior == "none" && next != "pending_review" || next == "awaiting_remote_status" && prior != "reviewed" {
 				return errConflict
 			}
-			if next == "awaiting_external_verification" {
+			if next == "awaiting_remote_status" {
 				renewalKind := "o"
 				if kind == "free" {
 					renewalKind = "f"
@@ -154,18 +154,22 @@ func cleanupReviewWriteHandler(shop *sql.DB, security securityStore, clock func(
 				}
 			}
 			stamp := now.UTC().Format(time.RFC3339Nano)
+			storedNext := next
+			if next == "awaiting_remote_status" {
+				storedNext = "awaiting_external_verification"
+			}
 			if _, err := c.ExecContext(ctx, `INSERT INTO key_cleanup_reviews VALUES(?,?,?,?,?,?) ON CONFLICT(key_kind,key_id)
-				DO UPDATE SET state=excluded.state,actor_account_id=excluded.actor_account_id,updated_at=excluded.updated_at`, kind, id, key.Operation, next, actor.ID, stamp); err != nil {
+				DO UPDATE SET state=excluded.state,actor_account_id=excluded.actor_account_id,updated_at=excluded.updated_at`, kind, id, key.Operation, storedNext, actor.ID, stamp); err != nil {
 				return err
 			}
-			_, err = c.ExecContext(ctx, "INSERT INTO key_cleanup_review_events(key_kind,key_id,prior_state,new_state,actor_account_id,created_at) VALUES(?,?,?,?,?,?)", kind, id, prior, next, actor.ID, stamp)
+			_, err = c.ExecContext(ctx, "INSERT INTO key_cleanup_review_events(key_kind,key_id,prior_state,new_state,actor_account_id,created_at) VALUES(?,?,?,?,?,?)", kind, id, prior, storedNext, actor.ID, stamp)
 			return err
 		})
 		if err != nil {
 			cleanupReviewResponse(w, err)
 			return
 		}
-		w.Header().Set("X-Cleanup-Review", fmt.Sprint(next))
+		w.Header().Set("X-Key-Retention-Review", fmt.Sprint(publicRetentionState(next)))
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

@@ -38,14 +38,13 @@ func mountCapacity(mux *http.ServeMux, security securityStore, shop *sql.DB, cap
 	register("GET /api/panels/{id}/allocation-status", allocationStatusHandler(shop, capacity))
 	register("GET /api/panels/{id}/capacity-alert-settings", capacitySettingsHandler(shop))
 	register("GET /api/allocation/alerts", capacityAlertHistoryHandler(shop))
-	// Cleanup operational data uses this Admin session/panels guard too.
-	register("GET /api/key-cleanup/settings", keyRetentionSettingsHandler(shop))
-	register("POST /api/key-cleanup/settings", keyRetentionWriteHandler(shop, security, clock))
-	register("GET /api/key-cleanup/history", keyCleanupHistoryHandler(shop))
-	register("GET /api/key-cleanup/preview/{kind}/{id}", keyCleanupPreviewHandler(shop, capacity, clock))
-	register("GET /api/panels/{id}/cleanup-policy", panelCleanupPolicyHandler(shop))
-	register("POST /api/panels/{id}/cleanup-policy", panelCleanupPolicyWriteHandler(shop, security, clock))
-	register("POST /api/key-cleanup/review/{kind}/{id}", cleanupReviewWriteHandler(shop, security, clock))
+	// Expiry retention and manual-review endpoints share the Admin session and
+	// panels permission checks. They expose no remote-deletion controls.
+	register("GET /api/key-retention/settings", keyRetentionSettingsHandler(shop))
+	register("POST /api/key-retention/settings", keyRetentionWriteHandler(shop, security, clock))
+	register("GET /api/key-retention/history", keyCleanupHistoryHandler(shop))
+	register("GET /api/key-retention/preview/{kind}/{id}", keyCleanupPreviewHandler(shop, capacity, clock))
+	register("POST /api/key-retention/review/{kind}/{id}", cleanupReviewWriteHandler(shop, security, clock))
 	mountAllocationManagement(register, shop, security, capacity, clock)
 	register("GET /api/capacity", func(w http.ResponseWriter, r *http.Request) {
 		rows, err := shop.QueryContext(r.Context(), `SELECT id FROM panels ORDER BY id`)

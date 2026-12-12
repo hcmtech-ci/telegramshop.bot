@@ -1,5 +1,31 @@
 # Phase E+ Progress
 
+## Current Owner-approved scope — E+05 (2026-12-12)
+
+The Owner has permanently removed automatic key deletion from the project requirements. This decision supersedes the historical automatic-cleanup blocker recorded below; it is a scope revision, not a safety bypass. E+05 acceptance is limited to expired-key detection, retention tracking, expiry reminders, read-only remote status validation, administrator manual review, renewal and capacity interlocks, and audit history. No API, UI contract, restored setting, or runtime startup may enable a remote deletion operation.
+
+The v16/v17 schema, historical review events, and old cleanup-operation rows remain intact for database and encrypted-archive compatibility. Existing shared protections remain: incomplete or uncertain remote outcomes do not release capacity, and renewal is blocked while a legacy operation is in a processing, retry, uncertain, review, or historical-deleted state. A historical database state is not proof of current remote deletion.
+
+### Revised Phase F contract
+
+All endpoints below use the active Admin Web session and `panels` permission. Writes also require exact Origin, CSRF, Owner role, and recent security verification where the existing handler requires it. Customer Mini App authentication is not accepted. Responses are no-store and must not include UUIDs, emails, subscription links, panel credentials, or other VPN secrets.
+
+- `GET /api/key-retention/settings` returns `retention_days` (1–3650), `expiry_lead_days` (up to 16 unique offsets, 0–3650), `potentially_affected_keys`, and `revision`.
+- `POST /api/key-retention/settings` accepts `retention_days` and `expiry_lead_days` as form fields (the array is JSON text), plus `csrf`. Lowering retention additionally requires `confirm=true`, `expected_affected_keys`, and `expected_revision`; stale confirmation returns 409. Successful writes are audited. No enable/disable deletion control, cleanup lead schedule, deletion notification toggle, automatic availability flag, or panel deletion mode is exposed.
+- `GET /api/key-retention/preview/{kind}/{id}` accepts `kind=order|free` and a positive managed key ID. It is read-only and returns ownership-safe local identifiers, renewal/review status, panel connectivity, freshness, verified expiry when available, expired duration, retention deadline, and blocking reasons. Missing key returns 404; unavailable or stale evidence is unknown, never eligible for any destructive action.
+- `GET /api/key-retention/history?offset=0` returns at most 50 redacted retention/review records. Historical states `deleted` and `confirmed_deletion` are surfaced as `historical_unverified`, never as current remote facts. Ambiguous legacy states are surfaced as `manual_review_required`.
+- `POST /api/key-retention/review/{kind}/{id}` records only `pending_review`, `reviewed`, `deferred`, `rejected`, `awaiting_remote_status`, or `manual_intervention`. Require `expected_state`, `expected_revision`, `confirm=true`, CSRF, appropriate current permissions and recent verification. The internal legacy DB state `awaiting_external_verification` is mapped to `awaiting_remote_status`. `confirmed_deletion` and any remote delete action are rejected/unavailable. Review is advisory and cannot release capacity or override renewal interlocks.
+- Common errors: 401 unauthenticated; 403 authorization, Origin, or CSRF failure; 400 malformed input; 404 unmanaged/missing key; 409 stale confirmation or conflicting state; 503 unavailable storage/panel evidence. The former `/api/key-cleanup/*` and `/api/panels/{id}/cleanup-policy` routes are not mounted.
+
+### Revised E+05 acceptance criteria
+
+- Preserve all historical DB schemas, rows, and encrypted archive migrations without deriving remote state from archived data.
+- Show detection and retention information only when supported by verified local ownership and fresh remote observation; otherwise show unavailable/manual review.
+- Require fresh expiry/renewal/policy validation before sending managed expiry reminders, including after restore; obsolete queued notices are retired or deferred.
+- Preserve renewal/capacity interlocks and audit history for uncertain legacy records.
+- Keep remote deletion code unreachable from application runtime and provide no deletion controls in future UI contracts. E+05 no longer requires or promises automatic deletion, deletion reconciliation, or capacity reclamation by deletion.
+- Preserve mandatory independent audit, Linux restore, race detection, power-loss durability, performance, and live interoperability gates.
+
 ## E+01 — Server Groups Only
 
 ### Starting verification — 2026-12-11
@@ -316,7 +342,7 @@ Administrative mode is configuration. enabled=false identifies a disabled panel.
 - Final Windows synthetic full Go suite PASS (343.043s), go test ./... -count=1 -timeout=15m. Focused security/API access checks, repeated concurrency/notification checks, historical/current restore, go vet, formatting and staged/unstaged whitespace checks passed. Only the expected Go source/test files and this progress log are staged.
 - E+04 local acceptance complete. Await explicit Owner approval for E+05. Independent source audit and the Linux restore, race, power-loss, performance and live release gates remain pending.
 
-## E+05 expired key retention and automatic cleanup
+## E+05 development history (pre-Owner revision: proposed expired-key automatic cleanup)
 
 - Verified clean redesign/go-core-v2 at 0e89ba869d597fd015deaa63d8f021c6eb4baa3c before E+05.
 - Reviewed existing reminderPass/inspectReminderKey, provisioning and renewal identity adapters, capacity reservation accounting, and strict backup registry. Existing provisioning readBack verifies UUID/email/subscription but requires enabled state and the original expiry, so it cannot directly certify expired cleanup after a renewal. Cleanup needs its own adapter read of the original identity and current expiry.
@@ -402,3 +428,19 @@ Administrative mode is configuration. enabled=false identifies a disabled panel.
 - Final go vet ./..., gofmt -d and unstaged/staged diff checks passed. Full Go session 91780 is still the checkpoint gate.
 - Final go test ./... -count=1 -timeout=15m PASS (337.866s) against the final Go working tree. Separate archive/mixed-flow concurrency/grouped restart run PASS (75.053s). Focused repetitions and restored evidence checks above passed. Working tree changes are restricted to Go sources/tests and progress documentation.
 - Safe stabilization accepted locally. Automatic deletion remains formally blocked and no E+06 work is authorized.
+
+## E+05 Owner scope revision — automatic deletion removed
+
+- Owner decision on 2026-12-12 permanently removes automatic key deletion from project requirements. This approved scope revision supersedes the earlier blocker; it does not bypass the 3X-UI safety limitation. E+05 acceptance is detection, retention, expiry reminders, read-only status verification, manual review, renewal/capacity protection, and audit history only.
+- Preserved existing v16/v17 migrations, registry fingerprints, encrypted archive compatibility, database fields, and historical cleanup/review rows. No schema migration is needed. Historical `deleted`/`confirmed_deletion` values are not proof of current panel state and the new API maps them to `historical_unverified`. Ambiguous processing/retry/uncertain/review states map to `manual_review_required` and remain interlocked.
+- Replaced the future API contract with `/api/key-retention/{settings,history,preview,review}`. Removed the old `/api/key-cleanup/*` and `/api/panels/{id}/cleanup-policy` routes from registration. The settings contract only exposes retention length and expiry reminder offsets; no deletion enablement, deletion notification, cleanup schedule, adapter capability, or panel mode controls. Review uses `awaiting_remote_status` publicly while preserving its legacy stored enum. No remote delete action is available.
+- README roadmap now marks E+05 as the Owner-revised safe scope and requires Owner approval before E+06. The historical E+05 log remains as an audit trail but is labeled pre-revision; this current section is authoritative.
+- Modified so far: `README.md`, `migration/phase-e-plus.md`, `migration/go-prototype/capacity_http.go`, `capacity_test.go`, `key_retention_http.go`, `key_cleanup_review_http.go`, and `key_retention_test.go`.
+- Focused initial verification PASS: `go test -run 'TestCapacityManagementAPIRequiresPermissionCSRFAndAudits|TestCleanupReviewMigration|TestUpstreamCleanupFailsClosed|TestRetention' -count=1 -timeout=5m` (4.839s). `gofmt -w` passed for changed Go files.
+- Repeated focused safety/API verification PASS: `go test -run 'Test(CapacityManagementAPIRequiresPermissionCSRFAndAudits|CleanupReviewMigration|UpstreamCleanupFailsClosed|Retention|ManagedCleanup|CapacityObsoleteSnapshot|CapacityConcurrentReservations)' -count=3 -timeout=10m` (40.235s). This covers API roles/Origin/CSRF, retired routes, retention behavior, manual review, capacity interlocks, and concurrency regressions.
+- Historical/current encrypted restore PASS: `go test -run '^TestVersionAwareArchives$' -count=1 -timeout=8m` (24.087s) using the existing isolated Phase B fixture. No schema or backup registry changes were needed; archived rows/settings remain preserved.
+- Full suite PASS: `go test ./... -count=1 -timeout=15m` (188.391s) against the final Go source changes with isolated synthetic historical fixtures.
+- `go vet ./...` PASS. `gofmt -d` across every Go source file PASS (no differences). Staged and unstaged `git diff --check` PASS.
+- Final review: only README/progress documentation plus the route handlers and focused tests listed above changed. No database, backup, secret, or generated fixture is included. No schema/registry alteration was necessary; encrypted v17 and historical archive round-trips passed.
+- Local acceptance passes under the revised Owner scope. E+05 is complete as retention/reminders/manual review only; automatic key deletion is permanently out of scope. Production release gates remain independent audit, Linux restore, race detection, power-loss durability, performance, and staging/live interoperability. Do not claim production readiness.
+- Exact next action: create and verify the local checkpoint `Stabilize Phase E+05 retention and manual review scope`. Working tree should be clean afterward. Then stop; E+06 requires explicit Owner approval. Do not push, merge, or deploy.

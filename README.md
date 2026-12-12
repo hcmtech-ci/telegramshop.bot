@@ -101,9 +101,9 @@ Before any release or migration, Linux verification remains mandatory for restor
 
 ## Development roadmap
 
-1. Finish Phase E5: catalog every editable Telegram-facing message, preserve custom values through migrations, and complete interaction, replay, duplicate/concurrency, and permission tests.
-2. Rerun focused and full Go validation; resolve the Windows restore failures or record Linux-only verification with evidence. Run Python tests where Python is available.
-3. Complete the required Linux release gates and staged interoperability checks before considering any production cutover.
-4. Keep later phases (Go Admin Web UI, Mini App parity, production installer/update system, and automatic panel allocation) out of scope until Phase E is accepted.
+1. Complete Phase E+05 under the Owner-revised scope: expired-key detection, retention tracking, expiry reminders, manual review, renewal and capacity protection, and audit history. Automatic key deletion is permanently out of scope.
+2. Obtain explicit Owner approval before starting Phase E+06.
+3. Complete the required Linux restore, race, power-loss, performance, and staging interoperability gates before production release.
+4. Keep later Admin Web UI, Mini App parity, and production installer/update work planned until their phases are approved and verified.
 
 This README describes the development repository, not a production release promise.

@@ -8,6 +8,19 @@ import (
 	"time"
 )
 
+func TestPublicRetentionStateDoesNotInferRemoteDeletionFromHistory(t *testing.T) {
+	for stored, want := range map[string]string{
+		"deleted": "historical_unverified", "confirmed_deletion": "historical_unverified",
+		"processing": "manual_review_required", "retry_pending": "manual_review_required",
+		"uncertain": "manual_review_required", "review": "manual_review_required",
+		"awaiting_external_verification": "awaiting_remote_status", "reviewed": "reviewed", "none": "none",
+	} {
+		if got := publicRetentionState(stored); got != want {
+			t.Fatalf("publicRetentionState(%q)=%q, want %q", stored, got, want)
+		}
+	}
+}
+
 func TestKeyRetentionMigration(t *testing.T) {
 	db, _ := capacityFixture(t)
 	ctx := context.Background()

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -13,11 +12,10 @@ import (
 
 func keyRetentionSettingsHandler(shop *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var enabled, notify bool
 		var days int
-		var expiry, cleanup string
-		if err := shop.QueryRowContext(r.Context(), `SELECT cleanup_enabled,retention_days,expiry_lead_days,cleanup_lead_days,notify_deleted
-			FROM key_retention_policy WHERE id=1`).Scan(&enabled, &days, &expiry, &cleanup, &notify); err != nil {
+		var expiry string
+		if err := shop.QueryRowContext(r.Context(), `SELECT retention_days,expiry_lead_days
+			FROM key_retention_policy WHERE id=1`).Scan(&days, &expiry); err != nil {
 			capacityResponse(w, err)
 			return
 		}
@@ -26,7 +24,7 @@ func keyRetentionSettingsHandler(shop *sql.DB) http.HandlerFunc {
 			capacityResponse(w, err)
 			return
 		}
-		customerJSON(w, map[string]any{"cleanup_enabled": enabled, "retention_days": days, "expiry_lead_days": json.RawMessage(expiry), "cleanup_lead_days": json.RawMessage(cleanup), "notify_deleted": notify, "automatic_deletion_available": false, "potentially_affected_keys": count, "revision": revision})
+		customerJSON(w, map[string]any{"retention_days": days, "expiry_lead_days": json.RawMessage(expiry), "potentially_affected_keys": count, "revision": revision})
 	}
 }
 
@@ -42,29 +40,24 @@ func keyRetentionWriteHandler(shop *sql.DB, security securityStore, clock func()
 			return
 		}
 		days, err := strconv.Atoi(r.PostForm.Get("retention_days"))
-		enabled, enableErr := strconv.ParseBool(r.PostForm.Get("cleanup_enabled"))
-		notify, notifyErr := strconv.ParseBool(r.PostForm.Get("notify_deleted"))
-		var expiry, cleanup []int
-		if err != nil || enableErr != nil || notifyErr != nil || json.Unmarshal([]byte(r.PostForm.Get("expiry_lead_days")), &expiry) != nil ||
-			json.Unmarshal([]byte(r.PostForm.Get("cleanup_lead_days")), &cleanup) != nil || expiry == nil || cleanup == nil || len(expiry) > 16 || len(cleanup) > 16 {
+		var expiry []int
+		if err != nil || json.Unmarshal([]byte(r.PostForm.Get("expiry_lead_days")), &expiry) != nil || expiry == nil || len(expiry) > 16 {
 			capacityResponse(w, errInvalid)
 			return
 		}
-		if _, err := retentionReminderSchedule(1, days, expiry, cleanup); err != nil {
+		if _, err := retentionReminderSchedule(1, days, expiry, nil); err != nil {
 			capacityResponse(w, errInvalid)
 			return
 		}
 		expiryJSON, _ := json.Marshal(expiry)
-		cleanupJSON, _ := json.Marshal(cleanup)
 		conflict := false
 		err = financeTransaction(ctx, shop, func(c *sql.Conn) error {
 			var oldDays int
-			var oldEnabled bool
 			var oldExpiry string
-			if err := c.QueryRowContext(ctx, "SELECT retention_days,cleanup_enabled,expiry_lead_days FROM key_retention_policy WHERE id=1").Scan(&oldDays, &oldEnabled, &oldExpiry); err != nil {
+			if err := c.QueryRowContext(ctx, "SELECT retention_days,expiry_lead_days FROM key_retention_policy WHERE id=1").Scan(&oldDays, &oldExpiry); err != nil {
 				return err
 			}
-			if days < oldDays || enabled && !oldEnabled {
+			if days < oldDays {
 				count, revision, err := retentionImpact(ctx, c)
 				if err != nil {
 					return err
@@ -76,7 +69,7 @@ func keyRetentionWriteHandler(shop *sql.DB, security securityStore, clock func()
 					return errConflict
 				}
 			}
-			if _, err := c.ExecContext(ctx, "UPDATE key_retention_policy SET cleanup_enabled=?,retention_days=?,expiry_lead_days=?,cleanup_lead_days=?,notify_deleted=? WHERE id=1", enabled, days, string(expiryJSON), string(cleanupJSON), notify); err != nil {
+			if _, err := c.ExecContext(ctx, "UPDATE key_retention_policy SET retention_days=?,expiry_lead_days=? WHERE id=1", days, string(expiryJSON)); err != nil {
 				return err
 			}
 			stamp := now.UTC().Format(time.RFC3339Nano)
@@ -86,11 +79,11 @@ func keyRetentionWriteHandler(shop *sql.DB, security securityStore, clock func()
 				}
 			}
 			_, err := c.ExecContext(ctx, `INSERT INTO capacity_audit(panel_id,actor_account_id,actor_username,actor_role,action,old_limit,new_limit,created_at)
-				VALUES(0,?,?,?,?,?,?,?)`, actor.ID, username, actor.Role, fmt.Sprintf("key_retention_policy:enabled=%t", enabled), oldDays, days, stamp)
+				VALUES(0,?,?,?,?,?,?,?)`, actor.ID, username, actor.Role, "key_retention_policy:updated", oldDays, days, stamp)
 			return err
 		})
 		if conflict {
-			http.Error(w, "reviewed cleanup policy confirmation required", http.StatusConflict)
+			http.Error(w, "reviewed retention policy confirmation required", http.StatusConflict)
 			return
 		}
 		if err != nil {
@@ -127,7 +120,7 @@ func keyCleanupHistoryHandler(shop *sql.DB) http.HandlerFunc {
 				capacityResponse(w, err)
 				return
 			}
-			items = append(items, map[string]any{"operation_id": op, "key_kind": kind, "key_id": key, "panel_id": panel, "inbound_id": inbound, "expiry_ms": expiry, "due_ms": due, "state": state, "attempt_count": attempts, "updated_at": at})
+			items = append(items, map[string]any{"operation_id": op, "key_kind": kind, "key_id": key, "panel_id": panel, "inbound_id": inbound, "expiry_ms": expiry, "due_ms": due, "state": publicRetentionState(state), "attempt_count": attempts, "updated_at": at})
 		}
 		if err := rows.Err(); err != nil {
 			capacityResponse(w, err)
@@ -165,15 +158,14 @@ func keyCleanupPreviewHandler(shop *sql.DB, service *capacityService, clock func
 			capacityResponse(w, err)
 			return
 		}
-		mode, version := "manual_review", ""
-		if err := shop.QueryRowContext(ctx, `SELECT coalesce((SELECT mode FROM panel_cleanup_policy WHERE panel_id=?),'manual_review'),
-			coalesce((SELECT declared_version FROM panel_cleanup_policy WHERE panel_id=?),'')`, key.Panel, key.Panel).Scan(&mode, &version); err != nil {
+		version := ""
+		if err := shop.QueryRowContext(ctx, `SELECT coalesce((SELECT declared_version FROM panel_cleanup_policy WHERE panel_id=?),'')`, key.Panel).Scan(&version); err != nil {
 			capacityResponse(w, err)
 			return
 		}
 		result := map[string]any{"key_kind": kind, "key_id": id, "panel_id": key.Panel, "inbound_id": key.Inbound,
-			"pending_renewal": pending, "state": state, "automatic_deletion_available": false, "eligible": false,
-			"mode": mode, "capability": upstreamCleanupCapability(version), "connectivity": "unknown", "fresh": false, "identity_verified": false}
+			"pending_renewal": pending, "state": publicRetentionState(state),
+			"connectivity": "unknown", "fresh": false, "identity_verified": false}
 		var reviewState string
 		var reviewRevision int64
 		if err := shop.QueryRowContext(ctx, `SELECT coalesce((SELECT state FROM key_cleanup_reviews WHERE key_kind=? AND key_id=?),'none'),
@@ -181,15 +173,15 @@ func keyCleanupPreviewHandler(shop *sql.DB, service *capacityService, clock func
 			capacityResponse(w, err)
 			return
 		}
-		result["review_state"], result["review_revision"] = reviewState, reviewRevision
-		reasons := []string{"safe_automatic_deletion_unavailable"}
+		result["review_state"], result["review_revision"] = publicRetentionState(reviewState), reviewRevision
+		reasons := []string{}
 		if pending {
 			reasons = append(reasons, "pending_renewal")
 		}
-		if mode == "disabled" {
-			reasons = append(reasons, "panel_cleanup_disabled")
-		} else if upstreamCleanupCapability(version) != cleanupReadOnly || service == nil || service.cache == nil {
-			reasons = append(reasons, "remote_adapter_unverified")
+		if service == nil || service.cache == nil {
+			reasons = append(reasons, "remote_status_unavailable")
+		} else if upstreamCleanupCapability(version) != cleanupReadOnly {
+			reasons = append(reasons, "remote_status_adapter_unverified")
 		} else {
 			probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 			defer cancel()
@@ -223,7 +215,7 @@ func keyCleanupPreviewHandler(shop *sql.DB, service *capacityService, clock func
 						now := clock()
 						expiry := time.UnixMilli(e.ExpiryMS).UTC()
 						due := expiry.AddDate(0, 0, days)
-						result["scheduled_cleanup_at"] = due
+						result["retention_until"] = due
 						result["expired_seconds"] = max(0, int64(now.Sub(expiry)/time.Second))
 						result["retention_remaining_seconds"] = max(0, int64(due.Sub(now)/time.Second))
 						result["retention_elapsed"] = !now.Before(due)
@@ -233,6 +225,20 @@ func keyCleanupPreviewHandler(shop *sql.DB, service *capacityService, clock func
 		}
 		result["blocking_reasons"] = reasons
 		customerJSON(w, result)
+	}
+}
+
+func publicRetentionState(state string) string {
+	switch state {
+	case "deleted", "confirmed_deletion":
+		// Historical database rows are not evidence of the panel's current state.
+		return "historical_unverified"
+	case "processing", "retry_pending", "uncertain", "review":
+		return "manual_review_required"
+	case "awaiting_external_verification":
+		return "awaiting_remote_status"
+	default:
+		return state
 	}
 }
 
