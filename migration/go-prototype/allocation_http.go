@@ -9,6 +9,8 @@ import (
 )
 
 func mountAllocationManagement(register func(string, http.HandlerFunc), shop *sql.DB, security securityStore, capacity *capacityService, clock func() time.Time) {
+	mountCapacityAlertSettings(register, shop, security, clock)
+	mountAllocationControls(register, shop, security, clock)
 	groupView := func(w http.ResponseWriter, r *http.Request) {
 		group, err := strconv.ParseInt(r.PathValue("group"), 10, 64)
 		if err != nil || group < 1 {

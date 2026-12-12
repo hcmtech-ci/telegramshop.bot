@@ -116,12 +116,26 @@ func TestVersionAwareArchives(t *testing.T) {
 		t.Fatal(err)
 	}
 	phaseAllocation := archive(phaseC, "phase-e-plus-allocation.enc")
+	if err := migrateAllocationControls(ctx, dbV12); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbV12.Exec("INSERT INTO panel_allocation_controls VALUES(7,'draining'); INSERT INTO inbound_allocation_controls VALUES(7,13,0)"); err != nil {
+		t.Fatal(err)
+	}
+	phaseControls := archive(phaseC, "phase-e-plus-controls.enc")
+	if err := migrateCapacityAlerts(ctx, dbV12); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbV12.Exec("INSERT INTO capacity_alert_settings VALUES(7,0,55,720); INSERT INTO capacity_alert_state VALUES(7,0,'full','2026-01-01T00:00:00Z','',4); INSERT INTO go_notification_outbox(id,recipient_telegram_id,kind,body,created_at) VALUES('capacity:7:0:4',901,'capacity_full','synthetic capacity','2026-01-01T00:00:00Z'),('allocation-mode:17:0',901,'allocation_drain_entered','synthetic mode','2026-01-01T00:00:00Z')"); err != nil {
+		t.Fatal(err)
+	}
+	phaseAlerts := archive(phaseC, "phase-e-plus-alerts.enc")
 	baseline := archive(phaseB, "phase-b.enc")
 	python, err := os.ReadFile(filepath.Join(source, "backup.enc"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, token := range map[string]string{"python": string(python), "phase-b": baseline, "phase-c-finance": finance, "phase-c-checkout": carbon, "phase-d-panels": phaseD, "phase-d-provisioning": phaseDProvisioning, "phase-d-monitoring": phaseDMonitoring, "phase-e-telegram": phaseETelegram, "phase-e-plus-server-groups": phaseEServerGroups, "phase-e-plus-capacity": phaseEPlusCapacity, "phase-e-plus-allocation": phaseAllocation} {
+	for name, token := range map[string]string{"python": string(python), "phase-b": baseline, "phase-c-finance": finance, "phase-c-checkout": carbon, "phase-d-panels": phaseD, "phase-d-provisioning": phaseDProvisioning, "phase-d-monitoring": phaseDMonitoring, "phase-e-telegram": phaseETelegram, "phase-e-plus-server-groups": phaseEServerGroups, "phase-e-plus-capacity": phaseEPlusCapacity, "phase-e-plus-allocation": phaseAllocation, "phase-e-plus-controls": phaseControls, "phase-e-plus-alerts": phaseAlerts} {
 		t.Run(name, func(t *testing.T) {
 			before := filepath.Join(t.TempDir(), "before.enc")
 			halt := errors.New("leave marker after committing the versioned restore")
@@ -141,12 +155,12 @@ func TestVersionAwareArchives(t *testing.T) {
 			}
 			db := open(phaseC, "shop.sqlite3")
 			version, err := identifySchema(ctx, db, "shop.sqlite3")
-			if err != nil || version.version != 13 || version.fingerprint != allocationShopSchema {
+			if err != nil || version.version != 15 || version.fingerprint != capacityAlertsShopSchema {
 				t.Fatal(version, err)
 			}
 			var wallet, ledger int
 			want, operations := 6000, 0
-			if name == "phase-c-checkout" || name == "phase-d-panels" || name == "phase-d-provisioning" || name == "phase-d-monitoring" || name == "phase-e-telegram" || name == "phase-e-plus-server-groups" || name == "phase-e-plus-capacity" || name == "phase-e-plus-allocation" {
+			if name == "phase-c-checkout" || name == "phase-d-panels" || name == "phase-d-provisioning" || name == "phase-d-monitoring" || name == "phase-e-telegram" || name == "phase-e-plus-server-groups" || name == "phase-e-plus-capacity" || (name == "phase-e-plus-allocation" || (name == "phase-e-plus-controls" || name == "phase-e-plus-alerts")) {
 				want, operations = 3000, 1
 			}
 			if err := db.QueryRow("SELECT balance,(SELECT sum(delta) FROM ledger WHERE user_id=41) FROM users WHERE id=41").Scan(&wallet, &ledger); err != nil || wallet != want || ledger != wallet {
@@ -166,7 +180,7 @@ func TestVersionAwareArchives(t *testing.T) {
 			if operations == 1 {
 				expect("SELECT operation_id FROM go_provisioning_operations WHERE state='reserved'", operationID)
 			}
-			if name == "phase-e-plus-capacity" || name == "phase-e-plus-allocation" {
+			if name == "phase-e-plus-capacity" || (name == "phase-e-plus-allocation" || (name == "phase-e-plus-controls" || name == "phase-e-plus-alerts")) {
 				expect("SELECT display_name||':'||country_code||':'||priority||':'||status FROM server_groups WHERE stable_id='fixture-jp'", "Fixture Japan:JP:42:paused")
 				expect("SELECT group_id FROM panel_group_assignments WHERE panel_id=7", "301")
 				expect("SELECT max_clients FROM panel_capacity_limits WHERE panel_id=7", "33")
@@ -175,7 +189,7 @@ func TestVersionAwareArchives(t *testing.T) {
 				expect("SELECT state||':'||client_id FROM capacity_reservations WHERE operation_id='fixture-observed' AND panel_id=7 AND inbound_id=13", "observed:observed")
 				expect("SELECT state||':'||client_id FROM capacity_reservations WHERE operation_id='fixture-unknown' AND panel_id=7 AND inbound_id=13", "uncertain:unknown")
 			}
-			if name == "phase-e-plus-allocation" {
+			if name == "phase-e-plus-allocation" || (name == "phase-e-plus-controls" || name == "phase-e-plus-alerts") {
 				expect("SELECT group_id||':'||panel_id||':'||inbound_id FROM allocation_decisions WHERE operation_id='fixture-pending'", "301:7:13")
 				expect("SELECT group_id FROM free_key_allocation_groups g JOIN redeem_codes r ON r.free_key_id=g.free_key_id WHERE r.code='FREE-0123456789' AND r.use_count=0", "301")
 				expect("SELECT priority FROM panel_allocation_priorities WHERE panel_id=7", "17")
@@ -183,6 +197,21 @@ func TestVersionAwareArchives(t *testing.T) {
 			} else {
 				expect("SELECT count(*) FROM panel_allocation_priorities", "0")
 				expect("SELECT count(*) FROM inbound_allocation_priorities", "0")
+			}
+			if name == "phase-e-plus-controls" || name == "phase-e-plus-alerts" {
+				expect("SELECT mode FROM panel_allocation_controls WHERE panel_id=7", "draining")
+				expect("SELECT accept_new FROM inbound_allocation_controls WHERE panel_id=7 AND inbound_id=13", "0")
+			} else {
+				expect("SELECT count(*) FROM panel_allocation_controls", "0")
+				expect("SELECT count(*) FROM inbound_allocation_controls", "0")
+			}
+			if name == "phase-e-plus-alerts" {
+				expect("SELECT warning_clients||':'||cooldown_seconds FROM capacity_alert_settings WHERE panel_id=7 AND inbound_id=0", "55:720")
+				expect("SELECT state||':'||sequence FROM capacity_alert_state WHERE panel_id=7 AND inbound_id=0", "full:4")
+				expect("SELECT count(*) FROM go_notification_outbox WHERE delivered_at IS NULL AND id IN ('capacity:7:0:4','allocation-mode:17:0')", "2")
+			} else {
+				expect("SELECT count(*) FROM capacity_alert_settings", "0")
+				expect("SELECT count(*) FROM capacity_alert_state", "0")
 			}
 			var count int
 			if err := db.QueryRow("SELECT count(*) FROM go_provisioning_operations WHERE state='reserved'").Scan(&count); err != nil || count != operations {

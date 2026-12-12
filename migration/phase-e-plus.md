@@ -261,3 +261,57 @@
 
 - Final Windows synthetic full Go suite PASS (237.078s), go test ./... -count=1 -timeout=15m. This includes historical/current encrypted restore and existing renewal regressions. go vet ./..., gofmt -d on changed Go files, and staged/unstaged diff checks passed.
 - Local E+03 acceptance complete. Next action: retain the release gates above and await explicit Owner approval before beginning E+04.
+
+## E+04 allocation controls, drain and alerts
+
+- Approved start on redesign/go-core-v2 at clean checkpoint 03229306b917c561416169390a46bd8bea470b1c.
+- Added allocation_controls.go and v14 fingerprint 24027020faafb386dbfa90dc4aff06e8d5e06cbff62f54257b347dd3718017b2, wired startup and staged restore. Separate control tables default to active/accepting. Draining and maintenance panels and blocked inbounds are excluded from group candidate selection and preview. reserveCapacityTx also rechecks the controls inside the write transaction for new holds, including explicit-target allocation; existing matching non-released holds remain idempotent.
+- Added audited panel mode and inbound accept_new POST routes in allocation_controls_http.go under existing panels permission, Origin and CSRF checks. Existing key and renewal rows are outside these writes.
+- Files: allocation_controls.go, allocation_controls_http.go, allocation_controls_test.go, allocation.go, allocation_http.go, allocation_schema.go, application.go, capacity.go, schema_registry.go and schema_registry_test.go.
+- PASS: go test -run '^TestAllocationControls' -count=3 -timeout=5m (15.288s); go test -run 'TestAllocationControls|TestCapacityManagement|TestCrossFlowGroupCapacityContention' -count=1 -timeout=8m (12.395s); go test -run '^TestVersionAwareArchives$' -count=1 -timeout=8m (27.225s). Archives through v13 converge to v14 and the v14 round trip retains mode and inbound controls.
+- Resume point: add explicit status/read contracts and dedicated auth/audit/overflow/race regression tests for the new controls. Implement configured per-panel capacity warning and recovery state with durable episode/cooldown and the existing Owner-filtered notification outbox. Poll fresh remote capacity outside SQL and transactionally deduplicate events. Then run the final focused, full, format, vet and diff gates. Do not checkpoint partial E+04.
+
+### E+04 durable capacity warning and recovery alerts
+
+- Added capacity_alerts.go and v15 fingerprint d0ecb57d161c13d35058da1e88d5b48fc3e39d661dab82a829662bf7eabdeaeb. v14 remains registered. Startup and staged restore recognize v15. Added panel/inbound threshold and cooldown settings plus persisted per-scope state, observation timestamp and sequence.
+- The worker polls enabled panels independently of host-monitor configuration and reads actual clients plus outstanding holds using the capacity service. Fresh monotonic samples drive warning/full/recovery. Defaults are panel 70 (clamped to effective limit), inbound seven of eight, and 900 seconds. Full/recovery transitions do not inherit warning cooldown. Editable Burmese templates are seeded only if missing.
+- Owner notification rows use the existing retry outbox. Capacity delivery checks current sequence, event/state compatibility, freshness and a post-worker-start observation before sending; obsolete entries are retired. Polling/delivery errors do not block purchases or admin changes.
+- Added audited POST /api/panels/{id}/capacity-alert-settings and POST /api/panels/{id}/inbounds/{inbound}/capacity-alert-settings in capacity_alerts_http.go. Forms accept warning_clients and cooldown_seconds; existing panels permission, Origin and CSRF checks apply. Warning is checked against the current configured limit in the write transaction.
+- Modified capacity_alerts.go, capacity_alerts_test.go, capacity_alerts_http.go, allocation_controls.go, allocation_http.go, application.go, monitoring_worker.go, schema_registry.go, telegram_handlers.go and this log.
+- PASS: go test -run 'TestCapacityAlertTransitions|TestMonitoringAlertCooldownRecoveryAndOutboxRetry|TestAllocationControls' -count=3 -timeout=8m (38.907s). PASS: go vet ./... and git diff --check after settings endpoints.
+- Exact next action: add mode-change notifications, protected effective status/settings/history reads and Phase F contract. Extend v15 encrypted fixtures to assert settings, state and outbox preservation. Add dedicated concurrent observation, post-restart stale delivery, retry, API contract and mode-race tests, then run full verification. A dedicated mode notification path and final acceptance are pending; do not checkpoint yet.
+
+### E+04 durable mode notices and v15 round trip
+
+- allocation_controls_http.go now queues Owner-only Drain/Maintenance entered and left notifications in the audited control update transaction. Identical panel modes produce no new audit or notice. Mode notices use a separate outbox ID prefix and remain retryable after restart without remote capacity observation. telegram_handlers.go and telegram_migrations.go register editable Burmese defaults with a required panel placeholder.
+- schema_registry_test.go verifies historical archives upgrade to v15; a current encrypted archive preserves controls, custom warning/cooldown, persistent alert state, pending capacity/mode outbox rows, and prior financial/provisioning/renewal assertions.
+- PASS: focused controls and alert transitions (15.816s); TestVersionAwareArchives (54.067s); TestOwnerModeNoticesAndCapacityRestartDelivery three times (17.140s). The latter covers repeated unchanged mode, all four mode events, failure followed by retry, Owner recipient, and post-start fresh observation before capacity alert delivery.
+- Outbox is durable with retries; an ambiguous Telegram response (or a crash after delivery but before local acknowledgement) may result in duplicate external messages.
+- Automatic review rejected the proposed effective-status/settings/history read edit because the authorization wrapper was not evident in the proposed registration. That edit was not applied. Next: explicitly register the read handlers under active session and panels permission, with Origin/CSRF on mutations, and verify unauthorized, denied and authorized requests before completing Phase F contracts. Concurrent mode/allocation and monitoring tests remain pending. Do not checkpoint partial E+04.
+- Full synthetic suite session 94262 is running (go test ./... -count=1 -timeout=15m, after vet and diff checks). Collect its result before rerunning.
+
+### E+04 protected read contracts for Phase F
+
+All routes below use the active Admin web session cookie and current panels permission. Customer Telegram initData does not grant access. Writes use form encoding, the exact configured Origin, and a valid session CSRF token. Read responses use Cache-Control no-store. Missing session returns 401; forbidden/revoked sessions, denied permission and invalid Origin/CSRF return 403. Invalid IDs or settings return 400, missing panels return 404, and internal operational errors return 503. Failed capacity samples are represented as unavailable in the read response.
+
+| Method and path | Request or response |
+| --- | --- |
+| GET /api/panels/{id}/allocation-status | panel_id, enabled, configured mode, health, availability, inbound_default_accept_new, inbound_overrides, per-inbound status, and existing capacity view |
+| GET /api/panels/{id}/capacity-alert-settings | Ordered scopes with inbound_id (0 is panel wide), warning_clients (null means automatic), cooldown_seconds, last_state, last_observed |
+| GET /api/allocation/alerts | At most 100 redacted notices with id, kind, created_at, processed_at, failed_attempts. Processed means sent or retired, and does not independently prove Telegram delivery |
+| POST /api/panels/{id}/allocation-mode | mode active, draining, or maintenance; success 204 |
+| POST /api/panels/{id}/inbounds/{inbound}/allocation-control | accept_new 0 or 1; success 204 |
+| POST /api/panels/{id}/capacity-alert-settings | warning_clients 1 through the configured panel limit, cooldown_seconds 60 through 86400; success 204 |
+| POST /api/panels/{id}/inbounds/{inbound}/capacity-alert-settings | same fields, validated against the inbound limit; success 204 |
+| GET /api/server-groups/{group}/allocation-capacity and /allocation/preview | Existing group summary and advisory candidate, respecting configured exclusions |
+
+Administrative mode is configuration. enabled=false identifies a disabled panel. Runtime health is reachable or unknown from the current sample; unknown does not assert confirmed offline. Freshness is in the capacity view and last_observed. Availability is available, full, or temporarily_unavailable. Keep the last alert state visibly historical when its sample is stale. Default policy is panel min(70, limit), inbound max(1, floor(7*limit/8)), and a 900-second cooldown. Preview does not reserve anything; actual writes recheck eligibility. Never put these operational APIs behind customer authorization.
+
+- Pending session 94262 PASS (271.039s), before the final read routes and concurrency tests.
+- Corrected registration in capacity_http.go uses the explicit existing active-session and panels-permission wrapper. Automatic approval accepted the corrected edit. Dedicated capacity API test PASS (10.735s) with valid customer initData, missing Admin session, authorized/denied Admins, Owner, live permission changes, deactivation and session revocation. Added allocation_status_http.go and extended capacity_test.go.
+- Added deterministic allocation pause interleaving and concurrent alert observation tests in allocation_controls_test.go and capacity_alerts_test.go. Collect repeated session 14888, then the final full run below before considering a checkpoint.
+- Ambiguous Telegram delivery can duplicate external messages despite internal outbox deduplication. Direct external 3X-UI writes can race snapshots. Independent source audit, Linux restore, race, power-loss, performance and live interoperability remain release gates.
+- Repeated concurrency, allocation mode interleaving and Owner notification retry tests PASS five times (74.784s), session 14888. Final vet, gofmt and unstaged diff checks produced no errors. Final full suite session 63062 is pending.
+
+- Final Windows synthetic full Go suite PASS (343.043s), go test ./... -count=1 -timeout=15m. Focused security/API access checks, repeated concurrency/notification checks, historical/current restore, go vet, formatting and staged/unstaged whitespace checks passed. Only the expected Go source/test files and this progress log are staged.
+- E+04 local acceptance complete. Await explicit Owner approval for E+05. Independent source audit and the Linux restore, race, power-loss, performance and live release gates remain pending.

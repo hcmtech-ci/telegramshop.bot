@@ -208,7 +208,7 @@ func runApplication() error {
 		if err := migratePanelMonitoring(ctx, shop); err != nil {
 			return err
 		}
-		if err := migrateAllocation(ctx, shop); err != nil {
+		if err := migrateCapacityAlerts(ctx, shop); err != nil {
 			return err
 		}
 		if config.telegramEnabled {
@@ -241,10 +241,11 @@ func runApplication() error {
 	}
 	if config.financeEnabled {
 		worker := monitoringWorker{shop: config.finance, admin: db, panels: config.panelStore, panelCache: config.panelCache,
-			monitors: config.monitors, botToken: config.botToken, now: time.Now}
+			monitors: config.monitors, botToken: config.botToken, now: time.Now, started: time.Now()}
 		security := securityStore{db, config.key}
 		background := func(ctx context.Context) {
 			go worker.run(ctx)
+			go worker.pollCapacityAlerts(ctx, config.capacity)
 			if config.telegramEnabled {
 				bot := newGoTelegramBot(config.finance, security, config.panelStore, config.panelCache, config.botToken)
 				bot.capacity = config.capacity

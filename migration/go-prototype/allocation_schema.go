@@ -29,7 +29,7 @@ func migrateAllocation(ctx context.Context, db *sql.DB) error {
 	}
 	return financeTransaction(ctx, db, func(c *sql.Conn) error {
 		version, err := identifySchema(ctx, c, "shop.sqlite3")
-		if err != nil || version.version == 13 {
+		if err != nil || version.version >= 13 {
 			return err
 		}
 		if _, err := c.ExecContext(ctx, allocationDDL+" PRAGMA user_version=13"); err != nil {

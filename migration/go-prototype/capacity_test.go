@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -379,7 +382,7 @@ func TestCapacityManagementAPIRequiresPermissionCSRFAndAudits(t *testing.T) {
 		return db
 	}
 	shop, admin := open("shop.sqlite3"), open("admin.sqlite3")
-	if err := migrateAllocation(context.Background(), shop); err != nil {
+	if err := migrateCapacityAlerts(context.Background(), shop); err != nil {
 		t.Fatal(err)
 	}
 	var panelID int64
@@ -405,7 +408,7 @@ func TestCapacityManagementAPIRequiresPermissionCSRFAndAudits(t *testing.T) {
 	}
 	const origin = "https://capacity.fixture.test"
 	capacity := &capacityService{shop: shop, now: func() time.Time { return now }, read: syntheticCapacityRead(panelID, 13, 2, now)}
-	api := applicationRouter(security, appConfig{origin: origin, finance: shop, capacity: capacity}, func() time.Time { return now })
+	api := applicationRouter(security, appConfig{origin: origin, finance: shop, capacity: capacity, botToken: "synthetic-status-bot"}, func() time.Time { return now })
 	call := func(token, method, path string, values url.Values, from string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, origin+path, strings.NewReader(values.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -522,6 +525,64 @@ func TestCapacityManagementAPIRequiresPermissionCSRFAndAudits(t *testing.T) {
 			}
 		}
 	}
+	statusRoute := fmt.Sprintf("/api/panels/%d/allocation-status", panelID)
+	settingsRoute := fmt.Sprintf("/api/panels/%d/capacity-alert-settings", panelID)
+	routes := []string{statusRoute, settingsRoute, "/api/allocation/alerts"}
+	check := func(token string, want int) {
+		t.Helper()
+		for _, route := range routes {
+			res := call(token, http.MethodGet, route, nil, origin)
+			if res.Code != want {
+				t.Fatal(route, res.Code, want, res.Body.String())
+			}
+			for _, secret := range []string{"password", "subscription", "recipient_telegram_id", "token_enc", "client_email"} {
+				if strings.Contains(res.Body.String(), secret) {
+					t.Fatal(route, "leaked field", secret)
+				}
+			}
+		}
+	}
+	check("", 401)
+	check(adminToken, 403)
+	check(ownerToken, 200)
+	fields := url.Values{"auth_date": {fmt.Sprint(now.Unix())}, "user": {`{"id":41}`}}
+	key := hmac.New(sha256.New, []byte("WebAppData"))
+	key.Write([]byte("synthetic-status-bot"))
+	signature := hmac.New(sha256.New, key.Sum(nil))
+	signature.Write([]byte("auth_date=" + fields.Get("auth_date") + "\nuser=" + fields.Get("user")))
+	fields.Set("hash", hex.EncodeToString(signature.Sum(nil)))
+	for _, route := range append([]string{"/api/customer/server-groups"}, routes...) {
+		req := httptest.NewRequest(http.MethodGet, origin+route, nil)
+		req.Header.Set("X-Telegram-Init-Data", fields.Encode())
+		out := httptest.NewRecorder()
+		api.ServeHTTP(out, req)
+		want := 401
+		if route == "/api/customer/server-groups" {
+			want = 200
+		}
+		if out.Code != want {
+			t.Fatal(route, out.Code, want)
+		}
+	}
+	for _, stmt := range []struct {
+		sql  string
+		want int
+	}{
+		{"DELETE FROM admin_denied_permissions WHERE permission='panels'", 200},
+		{"INSERT INTO admin_denied_permissions(account_id,permission) SELECT id,'panels' FROM admin_accounts WHERE role='admin'", 403},
+		{"DELETE FROM admin_denied_permissions WHERE permission='panels'", 200},
+		{"UPDATE admin_accounts SET active=0 WHERE role='admin'", 403},
+		{"UPDATE admin_accounts SET active=1 WHERE role='admin'", 200},
+	} {
+		if _, err := admin.Exec(stmt.sql); err != nil {
+			t.Fatal(err)
+		}
+		check(adminToken, stmt.want)
+	}
+	if err := security.revoke(ctx, adminToken); err != nil {
+		t.Fatal(err)
+	}
+	check(adminToken, 403)
 }
 
 func TestCapacityObsoleteSnapshotAfterObservation(t *testing.T) {

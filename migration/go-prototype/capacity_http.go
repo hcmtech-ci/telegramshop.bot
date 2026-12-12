@@ -33,6 +33,11 @@ func mountCapacity(mux *http.ServeMux, security securityStore, shop *sql.DB, cap
 			handler(w, r)
 		})
 	}
+	// These operational reads use the same live Admin session and panels
+	// permission check above. Telegram customer authorization is not accepted.
+	register("GET /api/panels/{id}/allocation-status", allocationStatusHandler(shop, capacity))
+	register("GET /api/panels/{id}/capacity-alert-settings", capacitySettingsHandler(shop))
+	register("GET /api/allocation/alerts", capacityAlertHistoryHandler(shop))
 	mountAllocationManagement(register, shop, security, capacity, clock)
 	register("GET /api/capacity", func(w http.ResponseWriter, r *http.Request) {
 		rows, err := shop.QueryContext(r.Context(), `SELECT id FROM panels ORDER BY id`)

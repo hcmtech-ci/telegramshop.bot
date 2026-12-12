@@ -120,13 +120,27 @@ func (s *capacityService) allocationPanels(ctx context.Context, groupID int64) (
 	if err != nil {
 		return nil, err
 	}
-	return panels, nil
+	eligible := panels[:0]
+	for _, panel := range panels {
+		allowed, err := acceptsNewAllocation(ctx, s.shop, panel, 0)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			eligible = append(eligible, panel)
+		}
+	}
+	return eligible, nil
 }
 
 func (s *capacityService) allocationInbounds(ctx context.Context, panel int64, snapshot remotePanelCapacity) ([]int64, error) {
 	var inbounds []int64
 	for id, row := range snapshot.ByInbound {
-		if row.Eligible {
+		allowed, err := acceptsNewAllocation(ctx, s.shop, panel, id)
+		if err != nil {
+			return nil, err
+		}
+		if row.Eligible && allowed {
 			inbounds = append(inbounds, id)
 		}
 	}

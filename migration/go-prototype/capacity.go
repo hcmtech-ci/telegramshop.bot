@@ -474,6 +474,13 @@ func reserveCapacityTx(ctx context.Context, c *sql.Conn, remote remotePanelCapac
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	allowed, err := acceptsNewAllocation(ctx, c, remote.PanelID, inboundID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return errCapacityUnavailable
+	}
 	if err := validateCapacitySnapshot(ctx, c, remote); err != nil {
 		return err
 	}

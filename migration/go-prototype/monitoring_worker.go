@@ -21,6 +21,7 @@ type monitoringWorker struct {
 	panelCache *panelReadCache
 	monitors   *monitorReads
 	botToken   string
+	started    time.Time
 	now        func() time.Time
 	send       func(context.Context, string, int64, string) error
 	pollPanel  func(context.Context, panelMonitoringConfig) pollResult
@@ -286,6 +287,15 @@ func (w monitoringWorker) drainOutbox(ctx context.Context, now time.Time) {
 		if !allowed {
 			_, _ = w.shop.ExecContext(ctx, `UPDATE go_notification_outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL`, now.UTC().Format(time.RFC3339Nano), n.id)
 			continue
+		}
+		if strings.HasPrefix(n.id, "capacity:") {
+			ready, obsolete := w.capacityNoticeStatus(ctx, n.id, n.kind, now)
+			if obsolete {
+				_, _ = w.shop.ExecContext(ctx, "UPDATE go_notification_outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL", now.UTC().Format(time.RFC3339Nano), n.id)
+			}
+			if !ready {
+				continue
+			}
 		}
 		if err := w.send(ctx, w.botToken, n.recipient, n.body); err != nil {
 			delay := time.Second * time.Duration(1<<min(n.attempts, 10))
