@@ -152,6 +152,7 @@ func applicationRouter(store securityStore, config appConfig, clock func() time.
 		}
 		mountFinance(mux, finance, config.origin, clock, provision, renewal)
 		mountPanels(mux, store, panels, cache, monitors, clock, config.origin)
+		mountServerGroups(mux, store, config.finance, clock, config.origin)
 		if config.botToken != "" {
 			validator := config.targetValidator
 			if validator == nil {
@@ -213,6 +214,9 @@ func runApplication() error {
 			if err := bot.recoverBroadcasts(ctx, time.Now()); err != nil {
 				return err
 			}
+		}
+		if err := migrateServerGroups(ctx, shop); err != nil {
+			return err
 		}
 		if err := recoverInterruptedProvisioning(ctx, shop, time.Now()); err != nil {
 			return err

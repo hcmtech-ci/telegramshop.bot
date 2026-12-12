@@ -22,7 +22,7 @@ func TestPanelMonitoringMigrationRegistersV7(t *testing.T) {
 		t.Fatal(err)
 	}
 	v6, err := identifySchema(ctx, db, "shop.sqlite3")
-	if err != nil || v6.version != 6 || v6.fingerprint != panelMonitoringShopSchema {
+	if err != nil || v6.version != 6 || !registeredSchemaFingerprint("shop.sqlite3", 6, v6.fingerprint) {
 		t.Fatalf("unexpected schema 6: %#v %v", v6, err)
 	}
 	if err := migratePanelMonitoring(ctx, db); err != nil {

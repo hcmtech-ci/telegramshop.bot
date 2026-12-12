@@ -17,6 +17,7 @@ const panelAlertShopSchema = "b82ca3396c6c81b5e1f57d2cd8c91335d2a68a40d64a493df8
 const telegramShopSchema = "6fe062aaa07b32c116cfd7750dda626dcd63bc429513a1af34a8ea7441068fad"
 const freeKeyShopSchema = "4c3a619899339c182fe8dd504f43d9967c4ceb056419d56c97251e7d622d3e83"
 const telegramOperationsShopSchema = "4f3994529b3c7de748a9b8856cb65dbd78099f789dd8b14916ee95b53006f7e0"
+const serverGroupsShopSchema = "dfbdd820abf70cf9bc37ee8515b985a16e2daa54aa0ccbab5b5e333644a050be"
 
 type schemaVersion struct {
 	version     int
@@ -24,8 +25,24 @@ type schemaVersion struct {
 }
 
 var supportedSchemas = map[string][]string{
-	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema, telegramShopSchema, freeKeyShopSchema, telegramOperationsShopSchema},
+	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema, telegramShopSchema, freeKeyShopSchema, telegramOperationsShopSchema, serverGroupsShopSchema},
 	"admin.sqlite3": {pythonAdminSchema, pythonAdminSchema},
+}
+
+// The current Python baseline already contains the two additive monitoring
+// columns that older Go schema versions add at versions 6 and 7. Keep this
+// separately fingerprinted lineage explicit at each version; unknown hashes
+// remain rejected.
+var schemaAliases = map[string]map[int][]string{
+	"shop.sqlite3": {
+		0: {"c5be4bad566b41ef6725ffec5ba1912e56751fcb29e06b561adad0cbc656bd51"},
+		1: {"c5be4bad566b41ef6725ffec5ba1912e56751fcb29e06b561adad0cbc656bd51"},
+		2: {"74278c5522377ccdb6fb209478dfc0f60652fbb2d55c5bc4e93200db1b78fc9c"},
+		3: {"90039c077aa274ae442cfe480ac3555216260f19ffe0680ec3503fd386286352"},
+		4: {"e90d5ae2c6bbfefc544352ec19cd4b558295bef9b9d0850e388479d2231386a0"},
+		5: {"da520083754ccd77a0336843ca7e79a57760793fbaeb57491676b2dd11aca341"},
+		6: {"c4d227e297b5ebb775054b8519495ef96205d4a484540d693e9c18324c3f03c2"},
+	},
 }
 
 type schemaReader interface {
@@ -47,10 +64,25 @@ func identifySchema(ctx context.Context, db schemaReader, name string) (schemaVe
 		return result, err
 	}
 	result.fingerprint = schemaFingerprint(rows)
-	if result.fingerprint != supported[result.version] {
-		return result, fmt.Errorf("unknown %s schema fingerprint for version %d", name, result.version)
+	if !registeredSchemaFingerprint(name, result.version, result.fingerprint) {
+		return result, fmt.Errorf("unknown %s schema fingerprint for version %d: %s", name, result.version, result.fingerprint)
 	}
 	return result, nil
+}
+
+func registeredSchemaFingerprint(name string, version int, fingerprint string) bool {
+	if version < 0 || version >= len(supportedSchemas[name]) {
+		return false
+	}
+	if supportedSchemas[name][version] == fingerprint {
+		return true
+	}
+	for _, alias := range schemaAliases[name][version] {
+		if alias == fingerprint {
+			return true
+		}
+	}
+	return false
 }
 
 func registeredPair(ctx context.Context, dir string, validate bool) (map[string]schemaVersion, error) {
@@ -95,7 +127,9 @@ func advanceStagedPair(ctx context.Context, stage string, from, target map[strin
 		if err != nil {
 			return err
 		}
-		if target[name].version == 10 {
+		if target[name].version == 11 {
+			err = migrateServerGroups(ctx, db)
+		} else if target[name].version == 10 {
 			err = migrateTelegram(ctx, db)
 		} else if target[name].version == 9 {
 			err = migrateTelegramVersion(ctx, db, 8)
