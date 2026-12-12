@@ -127,3 +127,23 @@
 ### Exact resume point
 
 - If continuing before checkpoint: inspect staged diff and ensure only the E+02 files above are staged; run `git diff --cached --check`; commit locally as `Implement E+02 capacity reservations`; verify commit hash and clean status. Do not push or proceed to E+03.
+
+## E+02 stabilization
+
+- Starting checkpoint: d1c19068ea2f02e453ae8e7cdbacc7e24bd832d0 on redesign/go-core-v2, initially clean.
+- Fixed a released-reservation retry that returned nil before taking a new hold. Added a retry assertion to the confirmed/released reservation test. Modified capacity.go and capacity_test.go.
+- TestPhaseB constructed an unescaped SQLite URI from the temporary path. The sandbox path contains a literal #, which URI parsing treats as a fragment delimiter. Changed phaseb_test.go to reuse sqliteURI. SQLite error 14 is CANTOPEN; the text is not evidence of memory exhaustion.
+- Prior sandbox restore tests had hard-link Access is denied errors. Running unchanged restore assertions outside that sandbox distinguishes the sandbox from the Windows filesystem. No restore guarantees or assertions were removed.
+- PASS: go vet ./...
+- PASS: go test -run 'TestCapacityConcurrentReservations|TestMonitoringAlertCooldownRecoveryAndOutboxRetry' -count=5 -timeout=10m. The earlier outbox timeout was a suite-wide deadline and has not reproduced independently.
+- WSL discovery failed with 'The file cannot be accessed by the system.' Local race testing has no gcc/clang on PATH and did not reach test execution. On disposable Linux with Python fixture prerequisites and gcc, run bash verify-linux.sh from migration/go-prototype. With the same synthetic fixtures exported, also run go test ./... -count=1 -timeout=15m and go test -run 'TestVersionAwareArchives|TestJournaledRestoreRecovery|TestGoRestoreActivationAndRollback' -count=1.
+- A direct 3X-UI client creation after the read can race the local transaction. SQLite only serializes HCM writers. Strict global capacity enforcement is unproven.
+- Resume point: collect focused archive and full suite results, review the staged diff and commit only verified stabilization changes. Keep Linux, power-loss, performance, and live interoperability gates open. E+03 requires separate approval.
+
+- Windows outside the sandbox: baseline full suite PASS (226.790s), including the restore tests that previously failed on hard links. This isolates the failure to the sandbox path or policy, not a general inability of Windows to create hard links.
+- Windows outside the sandbox after the fixes: PASS (128.679s), go test -run 'TestCapacity|TestLegacyTargetless|TestCheckoutAndReconciliation|TestManualIssue|TestRedeem|TestVersionAwareArchives|TestPhaseB|TestGoRestoreActivationAndRollback' -count=1 -timeout=12m.
+- Historical archive coverage confirms exact v12 schema, wallet/ledger consistency, and reserved provisioning operation counts. The archive fixture does not independently assert round-trip values for custom group/capacity settings and capacity reservations. Add those assertions before declaring complete archive preservation.
+- Capacity review follow-up: a newer snapshot can move a confirmed hold to observed before a concurrent allocation consumes an older snapshot that lacks the client. Add a deterministic interleaving regression and reconcile snapshot ordering before treating local concurrency as fully verified.
+
+- Final Windows full suite outside sandbox: PASS (254.578s), go test ./... -count=1 -timeout=15m.
+- Next action after stabilization checkpoint: reproduce the overlapping-snapshot capacity issue with a deterministic test, then verify customized v12 archive contents and run the Linux gates. E+02 is not ready for E+03.

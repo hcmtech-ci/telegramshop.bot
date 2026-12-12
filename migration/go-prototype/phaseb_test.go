@@ -34,7 +34,7 @@ func TestPhaseB(t *testing.T) {
 	}
 	open := func(name, mode string) *sql.DB {
 		t.Helper()
-		db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, name))+"?mode="+mode+"&_txlock=immediate&_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)")
+		db, err := sql.Open("sqlite", sqliteURI(filepath.Join(dir, name), mode)+"&_txlock=immediate&_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)")
 		if err != nil {
 			t.Fatal(err)
 		}

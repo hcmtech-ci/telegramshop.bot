@@ -448,8 +448,7 @@ func reserveCapacityTx(ctx context.Context, c *sql.Conn, remote remotePanelCapac
 			return nil
 		}
 		resumeReleased = true
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	actual, ok := remote.ByInbound[inboundID]

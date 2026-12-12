@@ -234,6 +234,13 @@ func TestCapacityConfirmedRemoteClientIsNotDoubleCountedAndFailureReleases(t *te
 	if err != nil || view.ActualClients != 0 || view.ReservedClients != 0 {
 		t.Fatal("confirmed failure/release still consumed capacity", view, err)
 	}
+	if err := service.reserve(ctx, "failed-key", panelID, 13, "failed-uuid", "failed-email", now); err != nil {
+		t.Fatal(err)
+	}
+	view, _, err = service.snapshot(ctx, panelID)
+	if err != nil || view.ReservedClients != 1 {
+		t.Fatal("retry did not reacquire released capacity", view, err)
+	}
 }
 
 func TestCapacityRestartRecoveryKeepsWorkingProvisionReservationUncertain(t *testing.T) {
