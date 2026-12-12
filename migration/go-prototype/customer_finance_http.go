@@ -182,6 +182,34 @@ func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken strin
 		}
 		customerJSON(w, result)
 	})
+	register("GET /api/customer/server-groups", func(w http.ResponseWriter, r *http.Request, _ int64) {
+		rows, err := store.shop.QueryContext(r.Context(), `SELECT id,display_name,country_code
+			FROM server_groups WHERE status='active' ORDER BY priority,stable_id`)
+		if err != nil {
+			financialResponse(w, err)
+			return
+		}
+		defer rows.Close()
+		type groupChoice struct {
+			ID      int64  `json:"id"`
+			Name    string `json:"name"`
+			Country string `json:"country_code"`
+		}
+		groups := []groupChoice{}
+		for rows.Next() {
+			var group groupChoice
+			if err := rows.Scan(&group.ID, &group.Name, &group.Country); err != nil {
+				financialResponse(w, err)
+				return
+			}
+			groups = append(groups, group)
+		}
+		if err := rows.Err(); err != nil {
+			financialResponse(w, err)
+			return
+		}
+		customerJSON(w, groups)
+	})
 	register("POST /api/customer/checkout", func(w http.ResponseWriter, r *http.Request, id int64) {
 		r.Body = http.MaxBytesReader(w, r.Body, 2048)
 		if err := r.ParseForm(); err != nil {
@@ -190,6 +218,20 @@ func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken strin
 		}
 		plan, pErr := strconv.ParseInt(r.PostForm.Get("plan_id"), 10, 64)
 		mmk, mErr := strconv.ParseInt(r.PostForm.Get("price_mmk"), 10, 64)
+		if raw := r.PostForm.Get("group_id"); raw != "" {
+			group, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || pErr != nil || mErr != nil || r.PostForm.Has("panel_id") || r.PostForm.Has("inbound_id") {
+				financialResponse(w, errInvalid)
+				return
+			}
+			order, err := store.checkoutGroup(r.Context(), id, plan, mmk, group, r.PostForm.Get("idempotency_key"), clock())
+			if err != nil {
+				financialResponse(w, err)
+				return
+			}
+			customerJSON(w, map[string]string{"order_id": strconv.FormatInt(order, 10)})
+			return
+		}
 		panelID, panelErr := strconv.ParseInt(r.PostForm.Get("panel_id"), 10, 64)
 		inboundID, inboundErr := strconv.ParseInt(r.PostForm.Get("inbound_id"), 10, 64)
 		if pErr != nil || mErr != nil || panelErr != nil || inboundErr != nil || validator == nil || panelID < 1 || inboundID < 1 {

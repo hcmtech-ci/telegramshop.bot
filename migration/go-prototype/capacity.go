@@ -235,7 +235,7 @@ func validateCapacitySnapshot(ctx context.Context, c *sql.Conn, remote remotePan
 	return nil
 }
 
-func capacityUsageTx(ctx context.Context, c *sql.Conn, remote remotePanelCapacity) (capacityUsage, error) {
+func capacityUsageTx(ctx context.Context, c *sql.Conn, remote remotePanelCapacity, observe ...bool) (capacityUsage, error) {
 	usage := capacityUsage{PanelActual: len(remote.PanelIDs), InboundActual: map[int64]int{}, InboundHeld: map[int64]int{}}
 	for inbound, actual := range remote.ByInbound {
 		usage.InboundActual[inbound] = actual.Count
@@ -266,7 +266,7 @@ func capacityUsageTx(ctx context.Context, c *sql.Conn, remote remotePanelCapacit
 			return usage, errPanelProtocol
 		}
 		if reservationMatches(remote, item.inbound, item.id, item.email) {
-			if item.state == "confirmed" {
+			if item.state == "confirmed" && (len(observe) == 0 || observe[0]) {
 				if _, err := c.ExecContext(ctx, `UPDATE capacity_reservations SET state='observed',updated_at=? WHERE operation_id=? AND state='confirmed'`, time.Now().UTC().Format(time.RFC3339Nano), item.operationID); err != nil {
 					return usage, err
 				}
@@ -344,6 +344,10 @@ func (s *capacityService) limits(ctx context.Context, panelID, inboundID int64) 
 }
 
 func (s *capacityService) buildView(ctx context.Context, remote remotePanelCapacity) (capacityView, error) {
+	return s.capacityView(ctx, remote, true)
+}
+
+func (s *capacityService) capacityView(ctx context.Context, remote remotePanelCapacity, record bool) (capacityView, error) {
 	if remote.PanelID < 1 || remote.ReadAt.IsZero() {
 		return capacityView{}, errPanelProtocol
 	}
@@ -369,12 +373,14 @@ func (s *capacityService) buildView(ctx context.Context, remote remotePanelCapac
 		if err := validateCapacitySnapshot(ctx, c, remote); err != nil {
 			return err
 		}
-		stamp := remote.ReadAt.UTC().Format(time.RFC3339Nano)
-		if _, err := c.ExecContext(ctx, `INSERT INTO panel_capacity_sync(panel_id,synced_at,inbound_counts_json) VALUES(?,?,?)
+		if record {
+			stamp := remote.ReadAt.UTC().Format(time.RFC3339Nano)
+			if _, err := c.ExecContext(ctx, `INSERT INTO panel_capacity_sync(panel_id,synced_at,inbound_counts_json) VALUES(?,?,?)
 			ON CONFLICT(panel_id) DO UPDATE SET synced_at=excluded.synced_at,inbound_counts_json=excluded.inbound_counts_json`, remote.PanelID, stamp, encoded); err != nil {
-			return err
+				return err
+			}
 		}
-		usage, err := capacityUsageTx(ctx, c, remote)
+		usage, err := capacityUsageTx(ctx, c, remote, record)
 		if err != nil {
 			return err
 		}

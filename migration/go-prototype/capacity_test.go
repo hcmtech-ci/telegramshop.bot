@@ -379,7 +379,7 @@ func TestCapacityManagementAPIRequiresPermissionCSRFAndAudits(t *testing.T) {
 		return db
 	}
 	shop, admin := open("shop.sqlite3"), open("admin.sqlite3")
-	if err := migrateCapacity(context.Background(), shop); err != nil {
+	if err := migrateAllocation(context.Background(), shop); err != nil {
 		t.Fatal(err)
 	}
 	var panelID int64
@@ -468,6 +468,59 @@ func TestCapacityManagementAPIRequiresPermissionCSRFAndAudits(t *testing.T) {
 	}
 	if response := call(adminToken, http.MethodPost, fmt.Sprintf("/api/panels/%d/capacity", panelID), url.Values{"csrf": {csrfValue(adminToken)}, "max_clients": {"50"}}, origin); response.Code != http.StatusForbidden {
 		t.Fatal("Admin without panel permission changed capacity", response.Code)
+	}
+	var group int64
+	if err := shop.QueryRow("SELECT id FROM server_groups WHERE stable_id='sg'").Scan(&group); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shop.Exec("INSERT INTO panel_group_assignments VALUES(?,?,1,'fixture')", panelID, group); err != nil {
+		t.Fatal(err)
+	}
+	priorityPath := fmt.Sprintf("/api/panels/%d/inbounds/13/allocation-priority", panelID)
+	form := url.Values{"priority": {"7"}, "csrf": {csrfValue(ownerToken)}}
+	for _, tc := range []struct {
+		token, origin string
+		code          int
+	}{
+		{"", origin, 401}, {adminToken, origin, 403}, {ownerToken, "https://foreign.fixture.test", 403},
+	} {
+		if res := call(tc.token, http.MethodPost, priorityPath, form, tc.origin); res.Code != tc.code {
+			t.Fatal(res.Code, tc.code)
+		}
+	}
+	if res := call(ownerToken, http.MethodPost, priorityPath, url.Values{"priority": {"7"}}, origin); res.Code != 403 {
+		t.Fatal(res.Code)
+	}
+	if res := post(priorityPath, url.Values{"priority": {"-1"}}); res.Code != 400 {
+		t.Fatal(res.Code)
+	}
+	if res := post(priorityPath, form); res.Code != 204 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if res := post(fmt.Sprintf("/api/panels/%d/allocation-priority", panelID), url.Values{"priority": {"2"}}); res.Code != 204 {
+		t.Fatal(res.Code)
+	}
+	var n int
+	if err := shop.QueryRow("SELECT count(*) FROM capacity_audit WHERE action='allocation_priority_changed' AND actor_account_id=1").Scan(&n); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	for _, route := range []string{
+		fmt.Sprintf("/api/server-groups/%d/allocation-capacity", group),
+		fmt.Sprintf("/api/server-groups/%d/allocation/preview", group),
+		"/api/allocation/decisions",
+	} {
+		if res := call(adminToken, http.MethodGet, route, nil, origin); res.Code != 403 {
+			t.Fatal(route, res.Code)
+		}
+		res := call(ownerToken, http.MethodGet, route, nil, origin)
+		if res.Code != 200 {
+			t.Fatal(route, res.Code, res.Body.String())
+		}
+		for _, forbidden := range []string{"password", "operation_id", "subscription", "client_email"} {
+			if strings.Contains(res.Body.String(), forbidden) {
+				t.Fatal(route, forbidden)
+			}
+		}
 	}
 }
 

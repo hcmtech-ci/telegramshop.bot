@@ -18,6 +18,7 @@ const telegramShopSchema = "6fe062aaa07b32c116cfd7750dda626dcd63bc429513a1af34a8
 const freeKeyShopSchema = "4c3a619899339c182fe8dd504f43d9967c4ceb056419d56c97251e7d622d3e83"
 const telegramOperationsShopSchema = "4f3994529b3c7de748a9b8856cb65dbd78099f789dd8b14916ee95b53006f7e0"
 const serverGroupsShopSchema = "dfbdd820abf70cf9bc37ee8515b985a16e2daa54aa0ccbab5b5e333644a050be"
+const allocationShopSchema = "d60041f7127b4ff9f372db9eef293dd9717c95a1ad43971e360d03997cdfd4c1"
 const capacityShopSchema = "11eadfc08083e877f8687a2e5f4daf4c3899522c875ad01c2d30288870bd95f1"
 
 type schemaVersion struct {
@@ -26,7 +27,7 @@ type schemaVersion struct {
 }
 
 var supportedSchemas = map[string][]string{
-	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema, telegramShopSchema, freeKeyShopSchema, telegramOperationsShopSchema, serverGroupsShopSchema, capacityShopSchema},
+	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema, telegramShopSchema, freeKeyShopSchema, telegramOperationsShopSchema, serverGroupsShopSchema, capacityShopSchema, allocationShopSchema},
 	"admin.sqlite3": {pythonAdminSchema, pythonAdminSchema},
 }
 
@@ -128,7 +129,9 @@ func advanceStagedPair(ctx context.Context, stage string, from, target map[strin
 		if err != nil {
 			return err
 		}
-		if target[name].version == 12 {
+		if target[name].version == 13 {
+			err = migrateAllocation(ctx, db)
+		} else if target[name].version == 12 {
 			err = migrateCapacity(ctx, db)
 		} else if target[name].version == 11 {
 			err = migrateServerGroups(ctx, db)

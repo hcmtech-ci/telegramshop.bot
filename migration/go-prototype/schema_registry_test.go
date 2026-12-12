@@ -109,12 +109,19 @@ func TestVersionAwareArchives(t *testing.T) {
 	}
 
 	phaseEPlusCapacity := archive(phaseC, "phase-e-plus-capacity.enc")
+	if err := migrateAllocation(ctx, dbV12); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbV12.Exec("INSERT INTO panel_allocation_priorities VALUES(7,17); INSERT INTO inbound_allocation_priorities VALUES(7,13,27); INSERT INTO allocation_decisions VALUES('fixture-pending',301,7,13,'fixture'); INSERT INTO free_keys(id,admin_id,user_id,plan,devices,created,duration_days) VALUES(301,1,0,'SG',1,'fixture',30); INSERT INTO redeem_codes(code,admin_id,free_key_id,batch_id,created,is_active,usage_limit,use_count) VALUES('FREE-0123456789',1,301,'fixture','fixture',1,1,0); INSERT INTO free_key_allocation_groups VALUES(301,301)"); err != nil {
+		t.Fatal(err)
+	}
+	phaseAllocation := archive(phaseC, "phase-e-plus-allocation.enc")
 	baseline := archive(phaseB, "phase-b.enc")
 	python, err := os.ReadFile(filepath.Join(source, "backup.enc"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, token := range map[string]string{"python": string(python), "phase-b": baseline, "phase-c-finance": finance, "phase-c-checkout": carbon, "phase-d-panels": phaseD, "phase-d-provisioning": phaseDProvisioning, "phase-d-monitoring": phaseDMonitoring, "phase-e-telegram": phaseETelegram, "phase-e-plus-server-groups": phaseEServerGroups, "phase-e-plus-capacity": phaseEPlusCapacity} {
+	for name, token := range map[string]string{"python": string(python), "phase-b": baseline, "phase-c-finance": finance, "phase-c-checkout": carbon, "phase-d-panels": phaseD, "phase-d-provisioning": phaseDProvisioning, "phase-d-monitoring": phaseDMonitoring, "phase-e-telegram": phaseETelegram, "phase-e-plus-server-groups": phaseEServerGroups, "phase-e-plus-capacity": phaseEPlusCapacity, "phase-e-plus-allocation": phaseAllocation} {
 		t.Run(name, func(t *testing.T) {
 			before := filepath.Join(t.TempDir(), "before.enc")
 			halt := errors.New("leave marker after committing the versioned restore")
@@ -134,12 +141,12 @@ func TestVersionAwareArchives(t *testing.T) {
 			}
 			db := open(phaseC, "shop.sqlite3")
 			version, err := identifySchema(ctx, db, "shop.sqlite3")
-			if err != nil || version.version != 12 || version.fingerprint != capacityShopSchema {
+			if err != nil || version.version != 13 || version.fingerprint != allocationShopSchema {
 				t.Fatal(version, err)
 			}
 			var wallet, ledger int
 			want, operations := 6000, 0
-			if name == "phase-c-checkout" || name == "phase-d-panels" || name == "phase-d-provisioning" || name == "phase-d-monitoring" || name == "phase-e-telegram" || name == "phase-e-plus-server-groups" || name == "phase-e-plus-capacity" {
+			if name == "phase-c-checkout" || name == "phase-d-panels" || name == "phase-d-provisioning" || name == "phase-d-monitoring" || name == "phase-e-telegram" || name == "phase-e-plus-server-groups" || name == "phase-e-plus-capacity" || name == "phase-e-plus-allocation" {
 				want, operations = 3000, 1
 			}
 			if err := db.QueryRow("SELECT balance,(SELECT sum(delta) FROM ledger WHERE user_id=41) FROM users WHERE id=41").Scan(&wallet, &ledger); err != nil || wallet != want || ledger != wallet {
@@ -159,7 +166,7 @@ func TestVersionAwareArchives(t *testing.T) {
 			if operations == 1 {
 				expect("SELECT operation_id FROM go_provisioning_operations WHERE state='reserved'", operationID)
 			}
-			if name == "phase-e-plus-capacity" {
+			if name == "phase-e-plus-capacity" || name == "phase-e-plus-allocation" {
 				expect("SELECT display_name||':'||country_code||':'||priority||':'||status FROM server_groups WHERE stable_id='fixture-jp'", "Fixture Japan:JP:42:paused")
 				expect("SELECT group_id FROM panel_group_assignments WHERE panel_id=7", "301")
 				expect("SELECT max_clients FROM panel_capacity_limits WHERE panel_id=7", "33")
@@ -167,6 +174,15 @@ func TestVersionAwareArchives(t *testing.T) {
 				expect("SELECT state||':'||client_id FROM capacity_reservations WHERE operation_id='fixture-pending' AND panel_id=7 AND inbound_id=13", "reserved:pending")
 				expect("SELECT state||':'||client_id FROM capacity_reservations WHERE operation_id='fixture-observed' AND panel_id=7 AND inbound_id=13", "observed:observed")
 				expect("SELECT state||':'||client_id FROM capacity_reservations WHERE operation_id='fixture-unknown' AND panel_id=7 AND inbound_id=13", "uncertain:unknown")
+			}
+			if name == "phase-e-plus-allocation" {
+				expect("SELECT group_id||':'||panel_id||':'||inbound_id FROM allocation_decisions WHERE operation_id='fixture-pending'", "301:7:13")
+				expect("SELECT group_id FROM free_key_allocation_groups g JOIN redeem_codes r ON r.free_key_id=g.free_key_id WHERE r.code='FREE-0123456789' AND r.use_count=0", "301")
+				expect("SELECT priority FROM panel_allocation_priorities WHERE panel_id=7", "17")
+				expect("SELECT priority FROM inbound_allocation_priorities WHERE panel_id=7 AND inbound_id=13", "27")
+			} else {
+				expect("SELECT count(*) FROM panel_allocation_priorities", "0")
+				expect("SELECT count(*) FROM inbound_allocation_priorities", "0")
 			}
 			var count int
 			if err := db.QueryRow("SELECT count(*) FROM go_provisioning_operations WHERE state='reserved'").Scan(&count); err != nil || count != operations {

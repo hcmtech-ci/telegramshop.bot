@@ -37,11 +37,15 @@ func newRedeemCode() (string, error) {
 // createRedeemBatch mirrors the Python bot's five-code batch, JP/SG catalog,
 // 1–3650 day duration, one use, and no default expiry or cooldown.
 func (b goTelegramBot) createRedeemBatch(ctx context.Context, actor int64, plan string, days int, panel, inbound int64, validators ...targetValidator) ([]string, error) {
+	return b.createRedeemBatchTarget(ctx, actor, plan, days, panel, inbound, 0, validators...)
+}
+
+func (b goTelegramBot) createRedeemBatchTarget(ctx context.Context, actor int64, plan string, days int, panel, inbound, group int64, validators ...targetValidator) ([]string, error) {
 	if _, err := b.admin.authorizeTelegram(ctx, actor, "keys"); err != nil {
 		return nil, errInvalid
 	}
 	plan = strings.ToLower(strings.TrimSpace(plan))
-	if plan != "jp" && plan != "sg" || days < 1 || days > 3650 || panel < 1 || inbound < 1 {
+	if plan != "jp" && plan != "sg" || days < 1 || days > 3650 || group < 0 || group == 0 && (panel < 1 || inbound < 1) || group > 0 && (b.capacity == nil || panel != 0 || inbound != 0) {
 		return nil, errInvalid
 	}
 	var validator targetValidator = xuiProvision{b.panels, b.cache}
@@ -51,7 +55,7 @@ func (b goTelegramBot) createRedeemBatch(ctx context.Context, actor int64, plan 
 	if len(validators) == 1 {
 		validator = validators[0]
 	}
-	if validator == nil || validator.ValidateTarget(ctx, panel, inbound) != nil {
+	if group == 0 && (validator == nil || validator.ValidateTarget(ctx, panel, inbound) != nil) {
 		return nil, errInvalid
 	}
 	batchID, err := randomToken(16)
@@ -63,6 +67,12 @@ func (b goTelegramBot) createRedeemBatch(ctx context.Context, actor int64, plan 
 	err = financeTransaction(ctx, b.shop, func(c *sql.Conn) error {
 		if _, err := b.admin.authorizeTelegram(ctx, actor, "keys"); err != nil {
 			return errInvalid
+		}
+		if group > 0 {
+			var active bool
+			if err := c.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM server_groups WHERE id=? AND status='active')", group).Scan(&active); err != nil || !active {
+				return errInvalid
+			}
 		}
 		for i := 0; i < 5; i++ {
 			var code string
@@ -84,13 +94,18 @@ func (b goTelegramBot) createRedeemBatch(ctx context.Context, actor int64, plan 
 				return errors.New("could not allocate unique redeem code")
 			}
 			res, err := c.ExecContext(ctx, `INSERT INTO free_keys(admin_id,user_id,plan,months,devices,panel_id,inbound_id,created,duration_days)
- VALUES(?,0,?,NULL,1,?,?,?,?)`, actor, strings.ToUpper(plan), panel, inbound, stamp, days)
+ VALUES(?,0,?,NULL,1,?,?,?,?)`, actor, strings.ToUpper(plan), nullablePositive(panel), nullablePositive(inbound), stamp, days)
 			if err != nil {
 				return err
 			}
 			freeID, err := res.LastInsertId()
 			if err != nil {
 				return err
+			}
+			if group > 0 {
+				if _, err := c.ExecContext(ctx, "INSERT INTO free_key_allocation_groups VALUES(?,?)", freeID, group); err != nil {
+					return err
+				}
 			}
 			if _, err := c.ExecContext(ctx, `INSERT INTO redeem_codes(code,admin_id,free_key_id,batch_id,created,is_active,usage_limit,use_count)
  VALUES(?,?,?,?,?,1,1,0)`, code, actor, freeID, batchID, stamp); err != nil {
@@ -128,15 +143,36 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 	var freeID int64
 	stamp := b.now().UTC().Format(time.RFC3339Nano)
 	var capacityRemote *remotePanelCapacity
+	var group, selectedPanel, selectedInbound int64
+	var groupClient, groupOp, groupEmail string
 	if b.capacity != nil {
 		var panel, inbound int64
 		var existingState string
-		err := b.shop.QueryRowContext(ctx, `SELECT coalesce(f.panel_id,0),coalesce(f.inbound_id,0),coalesce((SELECT o.state FROM go_free_key_operations o WHERE o.code=r.code),'')
+		err := b.shop.QueryRowContext(ctx, `SELECT coalesce((SELECT o.panel_id FROM go_free_key_operations o WHERE o.code=r.code),f.panel_id,0),coalesce((SELECT o.inbound_id FROM go_free_key_operations o WHERE o.code=r.code),f.inbound_id,0),coalesce((SELECT o.state FROM go_free_key_operations o WHERE o.code=r.code),'')
 			FROM redeem_codes r JOIN free_keys f ON f.id=r.free_key_id WHERE r.code=? AND f.deleted_at IS NULL`, code).Scan(&panel, &inbound, &existingState)
 		if err != nil {
 			return err
 		}
-		if existingState == "" || existingState == "failed" && !reconcile {
+		if existingState == "" && panel == 0 && inbound == 0 {
+			if err := b.shop.QueryRowContext(ctx, "SELECT group_id FROM free_key_allocation_groups g JOIN redeem_codes r ON r.free_key_id=g.free_key_id WHERE r.code=?", code).Scan(&group); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		if group > 0 {
+			if reconcile {
+				return errConflict
+			}
+			var name string
+			if err := b.shop.QueryRowContext(ctx, "SELECT name FROM users WHERE id=?", customer).Scan(&name); err != nil {
+				return err
+			}
+			groupClient, err = operationUUID()
+			if err != nil {
+				return err
+			}
+			groupOp = "redeem:" + hashText(code)
+			groupEmail = assignedClientEmail(name, customer, hashText(groupOp))
+		} else if existingState == "" || existingState == "failed" && !reconcile {
 			remote, readErr := b.capacity.remote(ctx, panel)
 			if readErr != nil || b.now().Before(remote.ReadAt) || b.now().Sub(remote.ReadAt) > capacityFreshness {
 				return errCapacityUnavailable
@@ -150,7 +186,7 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 			capacityRemote = &remote
 		}
 	}
-	err := financeTransaction(ctx, b.shop, func(c *sql.Conn) error {
+	claim := func(c *sql.Conn) error {
 		var exists bool
 		var usedBy sql.NullInt64
 		var active, usageLimit, useCount int64
@@ -177,6 +213,13 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 			}
 			return err
 		}
+		if group > 0 {
+			var savedGroup int64
+			if err := c.QueryRowContext(ctx, "SELECT group_id FROM free_key_allocation_groups WHERE free_key_id=?", freeID).Scan(&savedGroup); err != nil || savedGroup != group {
+				return errConflict
+			}
+			panel, inbound = selectedPanel, selectedInbound
+		}
 		if active != 1 || useCount >= usageLimit || usedBy.Valid && usedBy.Int64 != customer || days < 1 || devices < 1 || panel < 1 || inbound < 1 {
 			return errConflict
 		}
@@ -190,19 +233,25 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 		if err := c.QueryRowContext(ctx, "SELECT name FROM users WHERE id=?", customer).Scan(&name); err != nil {
 			return err
 		}
-		clientID, err := operationUUID()
-		if err != nil {
-			return err
-		}
-		id, err := operationUUID()
-		if err != nil {
-			return err
+		clientID, id := groupClient, groupOp
+		if group == 0 {
+			clientID, err = operationUUID()
+			if err != nil {
+				return err
+			}
+			id, err = operationUUID()
+			if err != nil {
+				return err
+			}
 		}
 		subID, err := randomToken(12)
 		if err != nil {
 			return err
 		}
 		email := assignedClientEmail(name, customer, hashText("free:"+code+":"+clientID))
+		if group > 0 {
+			email = groupEmail
+		}
 		expires := b.now().Add(time.Duration(days) * 24 * time.Hour).UnixMilli()
 		if expires < 1 {
 			return errInvalid
@@ -227,10 +276,22 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 		if _, err := c.ExecContext(ctx, `INSERT INTO go_redeem_events(code,free_key_id,customer_id,action,created_at) VALUES(?,?,?,'claimed',?)`, code, freeID, customer, stamp); err != nil {
 			return err
 		}
-		op = provisionOperation{ID: id, ClientID: clientID, Customer: customer, CustomerName: name, Email: email, SubID: subID,
+		op = provisionOperation{ID: id, State: "reserved", ClientID: clientID, Customer: customer, CustomerName: name, Email: email, SubID: subID,
 			PanelID: panel, InboundID: inbound, ValidityDays: days, DeviceLimit: devices, ExpiryMS: expires}
 		return nil
-	})
+	}
+	var err error
+	if group > 0 {
+		err = b.capacity.allocateInGroup(ctx, group, groupOp, groupClient, groupEmail, func(c *sql.Conn, panel, inbound int64) error {
+			selectedPanel, selectedInbound = panel, inbound
+			return claim(c)
+		})
+		if errors.Is(err, errAllocationExists) {
+			err = financeTransaction(ctx, b.shop, claim)
+		}
+	} else {
+		err = financeTransaction(ctx, b.shop, claim)
+	}
 	if err != nil && !errors.Is(err, errConflict) {
 		return err
 	}
@@ -297,8 +358,8 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 			if err != nil {
 				return err
 			}
-			if _, err := c.ExecContext(ctx, `UPDATE free_keys SET user_id=?,client_info=?,connection_notified=0,first_connected_at=NULL,expiry_reminder_sent=0,expiry_reminder_at=NULL
- WHERE id=? AND deleted_at IS NULL AND (user_id=0 OR user_id=?)`, customer, string(blob), freeID, customer); err != nil {
+			if _, err := c.ExecContext(ctx, `UPDATE free_keys SET user_id=?,client_info=?,panel_id=?,inbound_id=?,connection_notified=0,first_connected_at=NULL,expiry_reminder_sent=0,expiry_reminder_at=NULL
+ WHERE id=? AND deleted_at IS NULL AND (user_id=0 OR user_id=?)`, customer, string(blob), op.PanelID, op.InboundID, freeID, customer); err != nil {
 				return err
 			}
 			body, err := freeKeyReceipt(ctx, c, op, freeID, issued)
@@ -470,6 +531,30 @@ func (b goTelegramBot) handleRedeemCommand(ctx context.Context, chat, actor int6
 	plan := strings.ToLower(fields[2])
 	if err != nil || (plan != "jp" && plan != "sg") || days < 1 || days > 3650 {
 		return b.api.sendText(ctx, chat, b.template(ctx, "redeem_region_invalid", "JP သို့မဟုတ် SG ကိုရွေးပြီး ရက်ကို 1 မှ 3650 အတွင်း ထည့်ပါ။", nil), nil)
+	}
+	if b.capacity != nil {
+		rows, err := b.shop.QueryContext(ctx, "SELECT id,display_name FROM server_groups WHERE status='active' ORDER BY priority,stable_id")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var buttons [][]telegramButton
+		for rows.Next() {
+			var group int64
+			var name string
+			if err := rows.Scan(&group, &name); err != nil {
+				return err
+			}
+			buttons = append(buttons, []telegramButton{{trimButton(name), fmt.Sprintf("redeem-group:%s:%d:%d", plan, days, group)}})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		if len(buttons) == 0 {
+			return b.api.sendText(ctx, chat, b.template(ctx, "customer_groups_empty", "လက်ရှိ ရွေးချယ်နိုင်သော Server Group မရှိပါ။", nil), nil)
+		}
+		return b.api.sendText(ctx, chat, b.template(ctx, "customer_group_prompt", "Server Group ကို ရွေးပါ။", nil), &telegramMarkup{Inline: buttons})
 	}
 	targets, err := b.eligibleTargets(ctx)
 	if err != nil || len(targets) == 0 {

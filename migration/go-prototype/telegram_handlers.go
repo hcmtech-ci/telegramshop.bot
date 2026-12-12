@@ -62,6 +62,7 @@ var goTemplateRequired = map[string][]string{
 	"wallet_adjusted_receipt":        {"action", "amount", "balance"},
 	"wallet_adjustment_preview":      {"action", "customer_id", "amount", "reason", "before", "after"},
 	"issue_preview":                  {"name", "customer_id", "plan", "quota", "days", "devices", "amount"},
+	"issue_group_confirm":            {"name", "customer_id", "plan", "quota", "days", "devices", "group", "amount"},
 	"issue_confirm":                  {"name", "customer_id", "plan", "quota", "days", "devices", "panel", "inbound", "amount"},
 	"admin_order_details":            {"order_id", "customer", "customer_id", "plan", "quota", "amount", "status", "operation"},
 	"admin_order_reject_confirm":     {"order_id"},
@@ -743,15 +744,37 @@ func (b goTelegramBot) beginManualIssue(ctx context.Context, chat, adminID int64
 	}
 	nonce = hashText(nonce)[:16]
 	quote.Nonce = nonce
-	targets, err := b.eligibleTargets(ctx)
-	if err != nil || len(targets) == 0 {
-		return b.api.sendText(ctx, chat, b.template(ctx, "issue_target_missing", "အသုံးပြုနိုင်သော Panel/Inbound မရှိပါ။ ငွေမဖြတ်ထားပါ။", nil), nil)
-	}
 	flow := telegramTopupFlow{Token: nonce, CustomerID: customerID, PlanID: quote.PlanID, Days: quote.Days, Devices: quote.Devices, Price: quote.Price, Amount: quote.Amount, Name: quote.Name, Username: quote.Username, PlanName: quote.Plan, QuotaGB: quote.QuotaGB}
 	if err := b.saveFlow(ctx, adminID, "issue-target", flow); err != nil {
 		return err
 	}
 	buttons := [][]telegramButton{}
+	if b.capacity != nil {
+		rows, err := b.shop.QueryContext(ctx, "SELECT id,display_name FROM server_groups WHERE status='active' ORDER BY priority,stable_id")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var name string
+			if err := rows.Scan(&id, &name); err != nil {
+				return err
+			}
+			buttons = append(buttons, []telegramButton{{trimButton(name), fmt.Sprintf("admin-issue-group:%s:%d", nonce, id)}})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(buttons) == 0 {
+			return b.api.sendText(ctx, chat, b.template(ctx, "customer_groups_empty", "လက်ရှိ ရွေးချယ်နိုင်သော Server Group မရှိပါ။", nil), nil)
+		}
+		return b.api.sendText(ctx, chat, b.template(ctx, "issue_group_prompt", "Key ထုတ်ပေးရန် Server Group ကို ရွေးပါ။", nil), &telegramMarkup{Inline: buttons})
+	}
+	targets, err := b.eligibleTargets(ctx)
+	if err != nil || len(targets) == 0 {
+		return b.api.sendText(ctx, chat, b.template(ctx, "issue_target_missing", "အသုံးပြုနိုင်သော Panel/Inbound မရှိပါ။ ငွေမဖြတ်ထားပါ။", nil), nil)
+	}
 	for _, target := range targets {
 		count := b.template(ctx, "customer_value_unavailable", "မရရှိပါ", nil)
 		if target.clientCount != nil {
@@ -764,7 +787,7 @@ func (b goTelegramBot) beginManualIssue(ctx context.Context, chat, adminID int64
 	return b.api.sendText(ctx, chat, preview, &telegramMarkup{Inline: buttons})
 }
 
-func (b goTelegramBot) prepareManualIssue(ctx context.Context, chat, adminID int64, nonce string, panelID, inboundID int64) error {
+func (b goTelegramBot) prepareManualIssue(ctx context.Context, chat, adminID int64, nonce string, panelID, inboundID int64, groups ...int64) error {
 	if _, err := b.admin.authorizeTelegram(ctx, adminID, "keys"); err != nil {
 		return b.api.sendText(ctx, chat, b.template(ctx, "issue_permission_missing", "Key ထုတ်ပေးခွင့် မရှိပါ။", nil), nil)
 	}
@@ -776,21 +799,31 @@ func (b goTelegramBot) prepareManualIssue(ctx context.Context, chat, adminID int
 	if json.Unmarshal([]byte(raw), &flow) != nil || flow.Token != nonce {
 		return errInvalid
 	}
-	targets, err := b.eligibleTargets(ctx)
-	if err != nil {
-		return err
-	}
 	var selected *tgTarget
-	for i := range targets {
-		if targets[i].panelID == panelID && targets[i].inboundID == inboundID {
-			selected = &targets[i]
-			break
+	var groupID int64
+	var groupName string
+	if len(groups) == 1 && b.capacity != nil && groups[0] > 0 {
+		groupID = groups[0]
+		if err := b.shop.QueryRowContext(ctx, "SELECT display_name FROM server_groups WHERE id=? AND status='active'", groupID).Scan(&groupName); err != nil {
+			return b.api.sendText(ctx, chat, b.template(ctx, "customer_groups_empty", "လက်ရှိ ရွေးချယ်နိုင်သော Server Group မရှိပါ။", nil), nil)
+		}
+	} else {
+		targets, err := b.eligibleTargets(ctx)
+		if err != nil {
+			return err
+		}
+
+		for i := range targets {
+			if targets[i].panelID == panelID && targets[i].inboundID == inboundID {
+				selected = &targets[i]
+				break
+			}
+		}
+		if selected == nil {
+			return b.api.sendText(ctx, chat, b.template(ctx, "issue_target_stale", "ရွေးထားသော Panel သို့မဟုတ် Inbound မရရှိနိုင်တော့ပါ။", nil), nil)
 		}
 	}
-	if selected == nil {
-		return b.api.sendText(ctx, chat, b.template(ctx, "issue_target_stale", "ရွေးထားသော Panel သို့မဟုတ် Inbound မရရှိနိုင်တော့ပါ။", nil), nil)
-	}
-	quote := manualIssueQuote{Nonce: nonce, UserID: flow.CustomerID, Name: flow.Name, Username: flow.Username, PlanID: flow.PlanID, Plan: flow.PlanName, QuotaGB: flow.QuotaGB, Days: flow.Days, Devices: flow.Devices, Price: flow.Price, Amount: flow.Amount, PanelID: panelID, Inbound: inboundID}
+	quote := manualIssueQuote{Nonce: nonce, UserID: flow.CustomerID, Name: flow.Name, Username: flow.Username, PlanID: flow.PlanID, Plan: flow.PlanName, QuotaGB: flow.QuotaGB, Days: flow.Days, Devices: flow.Devices, Price: flow.Price, Amount: flow.Amount, PanelID: panelID, Inbound: inboundID, GroupID: groupID}
 	store := financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}
 	issueID, err := store.previewManualIssue(ctx, "", quote, b.now(), adminID)
 	if err != nil {
@@ -806,7 +839,12 @@ func (b goTelegramBot) prepareManualIssue(ctx context.Context, chat, adminID int
 	if err := b.saveFlow(ctx, adminID, "issue-confirm", flow); err != nil {
 		return err
 	}
-	preview := b.template(ctx, "issue_confirm", "Key ထုတ်ပေးရန် အတည်ပြုပါ\nCustomer: {name} · {customer_id}\nPlan: {plan} · {quota} GB · {days} ရက် · {devices} စက်\nPanel: {panel} · Inbound: {inbound}\nကျသင့်ငွေ: {amount} MMK\nFree အတွက် ငွေမဖြတ်ပါ။ အတည်ပြုပြီးမှ Wallet charge ကို reserve လုပ်ပါမည်။", map[string]string{"name": flow.Name, "customer_id": strconv.FormatInt(flow.CustomerID, 10), "plan": flow.PlanName, "quota": flow.QuotaGB, "days": strconv.FormatInt(flow.Days, 10), "devices": strconv.FormatInt(flow.Devices, 10), "panel": selected.panelName, "inbound": selected.inboundName, "amount": moneyText(flow.Amount)})
+	var preview string
+	if groupID > 0 {
+		preview = b.template(ctx, "issue_group_confirm", "Key ထုတ်ပေးရန် အတည်ပြုပါ\nCustomer: {name} · {customer_id}\nPlan: {plan} · {quota} GB · {days} ရက် · {devices} စက်\nServer Group: {group}\nကျသင့်ငွေ: {amount} MMK\nFree အတွက် ငွေမဖြတ်ပါ။ အတည်ပြုပြီးမှ Wallet charge ကို reserve လုပ်ပါမည်။", map[string]string{"name": flow.Name, "customer_id": strconv.FormatInt(flow.CustomerID, 10), "plan": flow.PlanName, "quota": flow.QuotaGB, "days": strconv.FormatInt(flow.Days, 10), "devices": strconv.FormatInt(flow.Devices, 10), "group": groupName, "amount": moneyText(flow.Amount)})
+	} else {
+		preview = b.template(ctx, "issue_confirm", "Key ထုတ်ပေးရန် အတည်ပြုပါ\nCustomer: {name} · {customer_id}\nPlan: {plan} · {quota} GB · {days} ရက် · {devices} စက်\nPanel: {panel} · Inbound: {inbound}\nကျသင့်ငွေ: {amount} MMK\nFree အတွက် ငွေမဖြတ်ပါ။ အတည်ပြုပြီးမှ Wallet charge ကို reserve လုပ်ပါမည်။", map[string]string{"name": flow.Name, "customer_id": strconv.FormatInt(flow.CustomerID, 10), "plan": flow.PlanName, "quota": flow.QuotaGB, "days": strconv.FormatInt(flow.Days, 10), "devices": strconv.FormatInt(flow.Devices, 10), "panel": selected.panelName, "inbound": selected.inboundName, "amount": moneyText(flow.Amount)})
+	}
 	label := b.template(ctx, "button_confirm_issue", "Key ထုတ်ပေးရန် အတည်ပြုရန်", nil)
 	return b.api.sendText(ctx, chat, preview, &telegramMarkup{Inline: [][]telegramButton{{{label, fmt.Sprintf("admin-issue-confirm:%d", issueID)}}}})
 }
@@ -1529,6 +1567,31 @@ func (b goTelegramBot) handleCallbackAction(ctx context.Context, updateID int64,
 		}
 		return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "maintenance_saved", "Maintenance သတ်မှတ်ချက်ကို သိမ်းပြီး Customer အသိပေးစာကို စီစဉ်ထားပါသည်။", nil), nil)
 	}
+	if len(parts) == 4 && (parts[0] == "redeem-group" || parts[0] == "redeem-group-confirm") {
+		if _, err := b.admin.authorizeTelegram(ctx, q.From.ID, "keys"); err != nil {
+			return errInvalid
+		}
+		plan := parts[1]
+		days, dErr := strconv.Atoi(parts[2])
+		group, gErr := strconv.ParseInt(parts[3], 10, 64)
+		if dErr != nil || gErr != nil || days < 1 || days > 3650 || group < 1 || (plan != "jp" && plan != "sg") || b.capacity == nil {
+			return errInvalid
+		}
+		if parts[0] == "redeem-group" {
+			var name string
+			if err := b.shop.QueryRowContext(ctx, "SELECT display_name FROM server_groups WHERE id=? AND status='active'", group).Scan(&name); err != nil {
+				return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "customer_groups_empty", "လက်ရှိ ရွေးချယ်နိုင်သော Server Group မရှိပါ။", nil), nil)
+			}
+			preview := b.template(ctx, "redeem_batch_confirm", "အတည်ပြုရန်: {plan} · {days} ရက် · Code ၅ ခု · {panel} / {inbound}", map[string]string{"plan": strings.ToUpper(plan), "days": strconv.Itoa(days), "panel": name, "inbound": b.template(ctx, "customer_group_prompt", "Server Group ကို ရွေးပါ။", nil)})
+			label := b.template(ctx, "redeem_batch_button", "Code ၅ ခု ဖန်တီးရန်", nil)
+			return b.api.sendText(ctx, q.Message.Chat.ID, preview, &telegramMarkup{Inline: [][]telegramButton{{{label, fmt.Sprintf("redeem-group-confirm:%s:%d:%d", plan, days, group)}}}})
+		}
+		codes, err := b.createRedeemBatchTarget(ctx, q.From.ID, plan, days, 0, 0, group)
+		if err != nil {
+			return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "redeem_batch_create_failed", "Redeem batch မဖန်တီးနိုင်ပါ။ Permission သို့မဟုတ် target ကိုစစ်ပါ။", nil), nil)
+		}
+		return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "redeem_created_list", "ဖန်တီးပြီးသော Redeem Code များ (တစ်ခုလျှင် တစ်ကြိမ်သာ):\n{codes}", map[string]string{"codes": strings.Join(codes, "\n")}), nil)
+	}
 	if len(parts) == 5 && parts[0] == "redeem-target" {
 		if _, err := b.admin.authorizeTelegram(ctx, q.From.ID, "keys"); err != nil {
 			return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "telegram_permission_denied", "ဤလုပ်ဆောင်ချက်အတွက် ခွင့်ပြုချက်မရှိပါ။", nil), nil)
@@ -1586,6 +1649,13 @@ func (b goTelegramBot) handleCallbackAction(ctx context.Context, updateID int64,
 	}
 	if len(parts) == 2 && parts[0] == "admin-wallet-confirm" {
 		return b.confirmWalletAdjustment(ctx, q.Message.Chat.ID, q.From.ID, parts[1])
+	}
+	if len(parts) == 3 && parts[0] == "admin-issue-group" {
+		group, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil || group < 1 || b.capacity == nil {
+			return errInvalid
+		}
+		return b.prepareManualIssue(ctx, q.Message.Chat.ID, q.From.ID, parts[1], 0, 0, group)
 	}
 	if len(parts) == 4 && parts[0] == "admin-issue-target" {
 		panel, e1 := strconv.ParseInt(parts[2], 10, 64)
@@ -1730,6 +1800,9 @@ func (b goTelegramBot) handleCallbackAction(ctx context.Context, updateID int64,
 		if err != nil || id < 1 {
 			return errInvalid
 		}
+		if b.capacity != nil {
+			return b.showCheckoutGroups(ctx, q.Message.Chat.ID, id)
+		}
 		targets, err := b.eligibleTargets(ctx)
 		if err != nil || len(targets) == 0 {
 			return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "customer_targets_empty", "လက်ရှိ ရွေးချယ်နိုင်သော Server သို့မဟုတ် Inbound မရှိပါ။ Admin သတ်မှတ်ချက်ကို စစ်ဆေးပါ။", nil), nil)
@@ -1744,8 +1817,19 @@ func (b goTelegramBot) handleCallbackAction(ctx context.Context, updateID int64,
 		}
 		return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "customer_target_prompt", "Server နှင့် Inbound ကို ရွေးပါ။", nil), &telegramMarkup{Inline: buttons})
 	}
+	if len(parts) == 3 && parts[0] == "checkout-group" {
+		plan, pErr := strconv.ParseInt(parts[1], 10, 64)
+		group, gErr := strconv.ParseInt(parts[2], 10, 64)
+		if pErr != nil || gErr != nil || plan < 1 || group < 1 || q.Message.ID < 1 || b.capacity == nil {
+			return errInvalid
+		}
+		return b.placeOrder(ctx, q.Message.Chat.ID, q.From.ID, int64(q.Message.ID), plan, tgTarget{}, group)
+	}
 	if len(parts) == 4 && parts[0] == "target" {
 		plan, _ := strconv.ParseInt(parts[1], 10, 64)
+		if b.capacity != nil {
+			return b.showCheckoutGroups(ctx, q.Message.Chat.ID, plan)
+		}
 		panel, _ := strconv.ParseInt(parts[2], 10, 64)
 		inbound, _ := strconv.ParseInt(parts[3], 10, 64)
 		targets, err := b.eligibleTargets(ctx)
@@ -2166,13 +2250,50 @@ func (b goTelegramBot) eligibleTargets(ctx context.Context) ([]tgTarget, error) 
 	}
 	return targets, rows.Err()
 }
-func (b goTelegramBot) placeOrder(ctx context.Context, chat, user int64, updateID, plan int64, target tgTarget) error {
+func (b goTelegramBot) showCheckoutGroups(ctx context.Context, chat, plan int64) error {
+	rows, err := b.shop.QueryContext(ctx, "SELECT id,display_name FROM server_groups WHERE status='active' ORDER BY priority,stable_id")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var buttons [][]telegramButton
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return err
+		}
+		buttons = append(buttons, []telegramButton{{trimButton(name), fmt.Sprintf("checkout-group:%d:%d", plan, id)}})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if len(buttons) == 0 {
+		return b.api.sendText(ctx, chat, b.template(ctx, "customer_groups_empty", "လက်ရှိ ရွေးချယ်နိုင်သော Server Group မရှိပါ။", nil), nil)
+	}
+	return b.api.sendText(ctx, chat, b.template(ctx, "customer_group_prompt", "Server Group ကို ရွေးပါ။", nil), &telegramMarkup{Inline: buttons})
+}
+
+func (b goTelegramBot) placeOrder(ctx context.Context, chat, user int64, updateID, plan int64, target tgTarget, groups ...int64) error {
 	var price int64
 	if err := b.shop.QueryRowContext(ctx, "SELECT price_mmk FROM shop_plans WHERE id=? AND active=1", plan).Scan(&price); err != nil {
 		return b.api.sendText(ctx, chat, b.template(ctx, "customer_plan_changed", "Plan ပြောင်းလဲသွားပါပြီ။ ပြန်ရွေးချယ်ပါ။", nil), nil)
 	}
 	key := fmt.Sprintf("telegram:%d:%d", user, updateID)
-	order, err := (financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}).checkoutTargeted(ctx, user, plan, price, key, target.panelID, target.inboundID, b.now())
+	store := financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}
+	var order int64
+	var err error
+	if len(groups) > 0 {
+		key = fmt.Sprintf("telegram-group:%d:%d:%d", user, chat, updateID)
+		order, err = store.checkoutGroup(ctx, user, plan, price, groups[0], key, b.now())
+		if err == nil {
+			err = b.shop.QueryRowContext(ctx, `SELECT p.name,o.inbound_id FROM go_provisioning_operations o
+				JOIN panels p ON p.id=o.panel_id WHERE o.order_id=?`, order).Scan(&target.panelName, &target.inboundID)
+		}
+	} else {
+		order, err = store.checkoutTargeted(ctx, user, plan, price, key, target.panelID, target.inboundID, b.now())
+	}
 	if err != nil {
 		if errors.Is(err, errFunds) {
 			return b.api.sendText(ctx, chat, b.template(ctx, "customer_wallet_insufficient", "Wallet လက်ကျန်မလုံလောက်ပါ။ ငွေဖြည့်ပြီး ပြန်ကြိုးစားပါ။", nil), nil)

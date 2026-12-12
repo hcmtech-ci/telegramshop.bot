@@ -23,19 +23,21 @@ func mountManualFinance(mux *http.ServeMux, store financeStore, clock func() tim
 		if !ok {
 			return
 		}
-		validator, ok := provision.(manualTargetValidator)
-		if !ok {
-			http.Error(w, "validated panel provisioning is unavailable", http.StatusServiceUnavailable)
-			return
-		}
 		quote, err := manualQuoteFromForm(r, store.shop)
 		if err != nil || quote.validate() != nil {
 			http.Error(w, "invalid manual issuance quote", http.StatusBadRequest)
 			return
 		}
-		if err := validator.ValidateTarget(r.Context(), quote.PanelID, quote.Inbound); err != nil {
-			panelResponse(w, err)
-			return
+		if quote.GroupID == 0 {
+			validator, ok := provision.(manualTargetValidator)
+			if !ok {
+				http.Error(w, "validated panel provisioning is unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := validator.ValidateTarget(r.Context(), quote.PanelID, quote.Inbound); err != nil {
+				panelResponse(w, err)
+				return
+			}
 		}
 		if quote.Amount > 0 {
 			balance, err := walletBalance(r.Context(), store.shop, quote.UserID)
@@ -119,11 +121,17 @@ func manualQuoteFromForm(r *http.Request, shop *sql.DB) (manualIssueQuote, error
 	if q.UserID, err = parse("user_id"); err != nil {
 		return q, errInvalid
 	}
-	if q.PanelID, err = parse("panel_id"); err != nil {
-		return q, errInvalid
-	}
-	if q.Inbound, err = parse("inbound_id"); err != nil {
-		return q, errInvalid
+	if form.Has("group_id") {
+		if q.GroupID, err = parse("group_id"); err != nil || q.GroupID < 1 || form.Has("panel_id") || form.Has("inbound_id") {
+			return q, errInvalid
+		}
+	} else {
+		if q.PanelID, err = parse("panel_id"); err != nil {
+			return q, errInvalid
+		}
+		if q.Inbound, err = parse("inbound_id"); err != nil {
+			return q, errInvalid
+		}
 	}
 	if q.PlanID, err = parse("plan_id"); err != nil {
 		return q, errInvalid

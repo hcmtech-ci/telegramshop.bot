@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -362,5 +363,202 @@ func TestTelegramMigrationRegistersV10(t *testing.T) {
 	var offset int64
 	if err := db.QueryRow("SELECT update_offset FROM go_telegram_runtime WHERE id=1").Scan(&offset); err != nil || offset != 123 {
 		t.Fatalf("offset=%d err=%v", offset, err)
+	}
+}
+
+func TestTelegramCheckoutGroupCallbacks(t *testing.T) {
+	ctx := context.Background()
+	db, adminPath := capacityFixture(t)
+	if err := migrateAllocation(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := sql.Open("sqlite", sqliteURI(adminPath, "ro"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	var active, inactive, panel int64
+	for query, dest := range map[string]*int64{
+		"SELECT id FROM server_groups WHERE stable_id='sg'":   &active,
+		"SELECT id FROM server_groups WHERE stable_id='us'":   &inactive,
+		"SELECT id FROM panels WHERE name='Capacity fixture'": &panel,
+	} {
+		if err := db.QueryRow(query).Scan(dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec("UPDATE server_groups SET status='paused' WHERE id=?", inactive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO panel_group_assignments VALUES(?,?,1,'fixture')", panel, active); err != nil {
+		t.Fatal(err)
+	}
+	payloads := make(chan string, 32)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&payload); err == nil {
+			payloads <- string(payload)
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	defer server.Close()
+	api := newTelegramAPI("SYNTHETIC_TOKEN")
+	api.base = server.URL
+	reads, unavailable := 0, false
+	bot := goTelegramBot{shop: db, admin: securityStore{db: admin}, api: api, now: time.Now, capacity: &capacityService{shop: db, read: func(_ context.Context, id int64) (remotePanelCapacity, error) {
+		reads++
+		if unavailable {
+			return remotePanelCapacity{}, errPanelTransport
+		}
+		return remotePanelCapacity{PanelID: id, ReadAt: time.Now(), ByInbound: map[int64]remoteInboundCapacity{13: {Eligible: true}}}, nil
+	}}}
+	click := func(message, update int64, data string) {
+		t.Helper()
+		msg := &telegramMessage{ID: message}
+		msg.Chat.ID, msg.Chat.Type = 41, "private"
+		if err := bot.handleCallback(ctx, update, telegramCallback{ID: fmt.Sprint(update), From: telegramUser{ID: 41}, Data: data, Message: msg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click(11, 100, "target:9:123:456")
+	var output string
+	for len(payloads) > 0 {
+		output += <-payloads
+	}
+	if !strings.Contains(output, fmt.Sprintf("checkout-group:9:%d", active)) || strings.Contains(output, fmt.Sprintf("checkout-group:9:%d", inactive)) || reads != 0 {
+		t.Fatal("legacy selection did not display only active groups")
+	}
+	assertBalance := func(want int64) {
+		t.Helper()
+		var balance int64
+		if err := db.QueryRow("SELECT balance FROM users WHERE id=41").Scan(&balance); err != nil || balance != want {
+			t.Fatal(balance, err)
+		}
+	}
+	click(12, 101, fmt.Sprintf("checkout-group:9:%d", inactive))
+	assertBalance(6000)
+	if reads != 0 {
+		t.Fatal("inactive group attempted a panel read")
+	}
+	unavailable = true
+	click(13, 102, fmt.Sprintf("checkout-group:9:%d", active))
+	assertBalance(6000)
+	unavailable = false
+	click(13, 103, fmt.Sprintf("checkout-group:9:%d", active))
+	click(13, 104, fmt.Sprintf("checkout-group:9:%d", active))
+	assertBalance(3000)
+	var decisions int
+	if err := db.QueryRow("SELECT count(*) FROM allocation_decisions").Scan(&decisions); err != nil || decisions != 1 || reads != 2 {
+		t.Fatal(decisions, reads, err)
+	}
+}
+
+func TestTelegramAdminGroupIssueCallbacks(t *testing.T) {
+	ctx := context.Background()
+	db, adminPath := capacityFixture(t)
+	if err := migrateAllocation(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := sql.Open("sqlite", sqliteURI(adminPath, "rw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	exec := func(db *sql.DB, query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	number := func(query string, args ...any) int64 {
+		t.Helper()
+		var value int64
+		if err := db.QueryRow(query, args...).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	exec(admin, "UPDATE admin_accounts SET telegram_id=901 WHERE id=1")
+	panel := number("SELECT id FROM panels WHERE name='Capacity fixture'")
+	group := number("SELECT id FROM server_groups WHERE stable_id='sg'")
+	exec(db, "INSERT INTO panel_group_assignments VALUES(?,?,1,'fixture')", panel, group)
+	exec(db, "INSERT OR REPLACE INTO bot_message_templates(template_key,body) VALUES('issue_group_confirm',?)", "စိတ်ကြိုက်အတည်ပြုချက် {name} {customer_id} {plan} {quota} {days} {devices} {group} {amount}")
+	payloads := make(chan string, 64)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&payload); err == nil {
+			payloads <- string(payload)
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	defer server.Close()
+	api := newTelegramAPI("SYNTHETIC_TOKEN")
+	api.base = server.URL
+	reads := 0
+	blockCapacity := false
+	bot := goTelegramBot{shop: db, admin: securityStore{db: admin}, panels: panelStore{db: db}, cache: &panelReadCache{}, api: api, now: time.Now,
+		capacity: &capacityService{shop: db, read: func(_ context.Context, id int64) (remotePanelCapacity, error) {
+			reads++
+			if blockCapacity {
+				return remotePanelCapacity{}, errPanelTransport
+			}
+			return remotePanelCapacity{PanelID: id, ReadAt: time.Now(), ByInbound: map[int64]remoteInboundCapacity{13: {Eligible: true}}}, nil
+		}}}
+	click := func(actor int64, data string) {
+		t.Helper()
+		msg := &telegramMessage{ID: 10}
+		msg.Chat.ID, msg.Chat.Type = actor, "private"
+		if err := bot.handleCallback(ctx, 1, telegramCallback{ID: "fixture", From: telegramUser{ID: actor}, Data: data, Message: msg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		token        string
+		user, amount int64
+	}{{"free-fixture", 99001, 0}, {"paid-fixture", 41, 1000}} {
+		flow := telegramTopupFlow{Token: tc.token, CustomerID: tc.user, Name: "Fixture Customer", PlanName: "Custom", QuotaGB: "1", Days: 30, Devices: 1, Price: 1000, Amount: tc.amount}
+		if err := bot.saveFlow(ctx, 901, "issue-target", flow); err != nil {
+			t.Fatal(err)
+		}
+		selectGroup := fmt.Sprintf("admin-issue-group:%s:%d", tc.token, group)
+		click(902, selectGroup)
+		exec(db, "UPDATE server_groups SET status='paused' WHERE id=?", group)
+		click(901, selectGroup)
+		if number("SELECT count(*) FROM manual_key_issues WHERE nonce=?", tc.token) != 0 {
+			t.Fatal("unauthorized or paused selection created draft")
+		}
+		exec(db, "UPDATE server_groups SET status='active' WHERE id=?", group)
+		click(901, selectGroup)
+		var output string
+		for len(payloads) > 0 {
+			output += <-payloads
+		}
+		if !strings.Contains(output, "စိတ်ကြိုက်အတည်ပြုချက်") {
+			t.Fatal("editable template was not rendered")
+		}
+		issue := number("SELECT id FROM manual_key_issues WHERE nonce=?", tc.token)
+		confirm := fmt.Sprintf("admin-issue-confirm:%d", issue)
+		exec(admin, "UPDATE admin_accounts SET telegram_id=903 WHERE id=1")
+		click(901, confirm)
+		exec(admin, "UPDATE admin_accounts SET telegram_id=901 WHERE id=1")
+		blockCapacity = true
+		click(901, confirm)
+		if number("SELECT coalesce(order_id,0) FROM manual_key_issues WHERE id=?", issue) != 0 {
+			t.Fatal("revoked or unavailable confirmation created order")
+		}
+		blockCapacity = false
+		click(901, confirm)
+		order := number("SELECT order_id FROM manual_key_issues WHERE id=?", issue)
+		if number("SELECT count(*) FROM go_provisioning_operations WHERE order_id=? AND panel_id=? AND inbound_id=13 AND state='unknown'", order, panel) != 1 {
+			t.Fatal("expected the original target to retain an uncertain provisioning result")
+		}
+		before := reads
+		click(901, confirm)
+		if reads != before || number("SELECT order_id FROM manual_key_issues WHERE id=?", issue) != order {
+			t.Fatal("duplicate confirmation selected a new target")
+		}
+	}
+	if number("SELECT balance FROM users WHERE id=41") != 5000 || number("SELECT balance FROM users WHERE id=99001") != 0 {
+		t.Fatal("unexpected wallet effect")
 	}
 }

@@ -33,6 +33,7 @@ func mountCapacity(mux *http.ServeMux, security securityStore, shop *sql.DB, cap
 			handler(w, r)
 		})
 	}
+	mountAllocationManagement(register, shop, security, capacity, clock)
 	register("GET /api/capacity", func(w http.ResponseWriter, r *http.Request) {
 		rows, err := shop.QueryContext(r.Context(), `SELECT id FROM panels ORDER BY id`)
 		if err != nil {

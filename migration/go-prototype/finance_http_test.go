@@ -32,7 +32,7 @@ func TestFinanceRoutes(t *testing.T) {
 	}
 	shop, admin := open("shop.sqlite3"), open("admin.sqlite3")
 	ctx := context.Background()
-	if err := migrateCapacity(ctx, shop); err != nil {
+	if err := migrateAllocation(ctx, shop); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -254,5 +254,59 @@ func TestFinanceRoutes(t *testing.T) {
 		if count != 1 {
 			t.Fatalf("notification %s delivered %d times", id, count)
 		}
+	}
+
+	var sg int64
+	if err := shop.QueryRow("SELECT id FROM server_groups WHERE stable_id='sg'").Scan(&sg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shop.Exec("INSERT INTO panel_group_assignments VALUES(?,?,1,'fixture')", fixturePanelID, sg); err != nil {
+		t.Fatal(err)
+	}
+	groupsPath := "/api/customer/server-groups"
+	if call("GET", groupsPath, origin, nil, nil).Code != 401 || customerCall("GET", groupsPath, 41, nil, true).Code != 401 {
+		t.Fatal("unauthenticated group discovery")
+	}
+	if res := customerCall("GET", groupsPath, 41, nil, false); res.Code != 200 || !strings.Contains(res.Body.String(), "Singapore Servers") {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	groupForm := url.Values{"group_id": {strconv.FormatInt(sg, 10)}, "plan_id": {"9"}, "price_mmk": {"3000"}, "idempotency_key": {"group-api-order"}}
+	if _, err := shop.Exec("UPDATE server_groups SET status='paused' WHERE id=?", sg); err != nil {
+		t.Fatal(err)
+	}
+	if res := customerCall("POST", "/api/customer/checkout", 41, groupForm, false); res.Code != 503 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if res := customerCall("GET", groupsPath, 41, nil, false); res.Code != 200 || strings.Contains(res.Body.String(), "Singapore Servers") {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if _, err := shop.Exec("UPDATE server_groups SET status='active' WHERE id=?", sg); err != nil {
+		t.Fatal(err)
+	}
+	if err := financeTransaction(ctx, shop, func(c *sql.Conn) error {
+		_, err := changeWallet(ctx, c, 41, 3000, 0, "synthetic grouped checkout funds", now.UTC().Format(time.RFC3339Nano))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	groupForm.Set("panel_id", strconv.FormatInt(fixturePanelID, 10))
+	if res := customerCall("POST", "/api/customer/checkout", 41, groupForm, false); res.Code != 400 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	groupForm.Del("panel_id")
+	firstGroup := customerCall("POST", "/api/customer/checkout", 41, groupForm, false)
+	secondGroup := customerCall("POST", "/api/customer/checkout", 41, groupForm, false)
+	if firstGroup.Code != 200 || secondGroup.Code != 200 || firstGroup.Body.String() != secondGroup.Body.String() {
+		t.Fatal(firstGroup.Code, firstGroup.Body.String(), secondGroup.Code, secondGroup.Body.String())
+	}
+	var grouped map[string]string
+	if json.Unmarshal(firstGroup.Body.Bytes(), &grouped) != nil || grouped["order_id"] == "" {
+		t.Fatal(firstGroup.Body.String())
+	}
+	if res := customerCall("GET", "/api/customer/orders/"+grouped["order_id"], 42, nil, false); res.Code != 404 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if amount, err := walletBalance(ctx, shop, 41); err != nil || amount != 50 {
+		t.Fatal(amount, err)
 	}
 }

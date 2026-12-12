@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -147,5 +148,99 @@ func TestRedeemBatchClaimIsAtomicRestartSafeAndOneUse(t *testing.T) {
 	}
 	if err := bot.setRedeemCodePolicy(ctx, 999999999, codes[2], 1, "none"); err == nil {
 		t.Fatal("unlinked Admin changed code policy")
+	}
+}
+
+func TestGroupedRedeemCapacityAndReplay(t *testing.T) {
+	ctx := context.Background()
+	shop, adminPath := capacityFixture(t)
+	if err := migrateAllocation(ctx, shop); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := sql.Open("sqlite", sqliteURI(adminPath, "rw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if _, err := admin.Exec("UPDATE admin_accounts SET telegram_id=901 WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	var panel, group int64
+	if err := shop.QueryRow("SELECT id FROM panels WHERE name='Capacity fixture'").Scan(&panel); err != nil {
+		t.Fatal(err)
+	}
+	if err := shop.QueryRow("SELECT id FROM server_groups WHERE stable_id='sg'").Scan(&group); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shop.Exec("INSERT INTO panel_group_assignments VALUES(?,?,1,'fixture')", panel, group); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	defer server.Close()
+	api := newTelegramAPI("SYNTHETIC_TOKEN")
+	api.base = server.URL
+	unavailable := true
+	bot := goTelegramBot{shop: shop, admin: securityStore{db: admin}, api: api, now: time.Now, capacity: &capacityService{shop: shop, read: func(_ context.Context, id int64) (remotePanelCapacity, error) {
+		if id != panel {
+			t.Fatal("allocation crossed server groups")
+		}
+		if unavailable {
+			return remotePanelCapacity{}, errPanelTransport
+		}
+		return remotePanelCapacity{PanelID: id, ReadAt: time.Now(), ByInbound: map[int64]remoteInboundCapacity{13: {Eligible: true}}}, nil
+	}}}
+	codes, err := bot.createRedeemBatchTarget(ctx, 901, "sg", 30, 0, 0, group)
+	if err != nil || len(codes) != 5 {
+		t.Fatal(len(codes), err)
+	}
+	mock := &redeemProvisionMock{}
+	if err := bot.redeemCode(ctx, 41, codes[0], false, mock); !errors.Is(err, errCapacityUnavailable) {
+		t.Fatal(err)
+	}
+	var used int
+	if err := shop.QueryRow("SELECT use_count FROM redeem_codes WHERE code=?", codes[0]).Scan(&used); err != nil || used != 0 || mock.calls.Load() != 0 {
+		t.Fatal(used, err)
+	}
+	unavailable = false
+	for range 2 {
+		if err := bot.redeemCode(ctx, 41, codes[0], false, mock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var target, inbound int64
+	if err := shop.QueryRow("SELECT f.panel_id,f.inbound_id,r.use_count FROM free_keys f JOIN redeem_codes r ON r.free_key_id=f.id WHERE r.code=?", codes[0]).Scan(&target, &inbound, &used); err != nil || target != panel || inbound != 13 || used != 1 || mock.calls.Load() != 1 {
+		t.Fatal(target, inbound, used, mock.calls.Load(), err)
+	}
+
+	remote := &mockProvision{result: remoteUnknown}
+	if err := bot.redeemCode(ctx, 41, codes[1], false, remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shop.Exec("UPDATE go_free_key_operations SET state='working' WHERE code=?", codes[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverInterruptedRedeems(ctx, shop, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	unavailable = true
+	if err := bot.redeemCode(ctx, 41, codes[1], false, remote); err != nil {
+		t.Fatal(err)
+	}
+	if remote.creates != 1 || remote.reconciles != 1 {
+		t.Fatalf("uncertain redemption calls: create=%d reconcile=%d", remote.creates, remote.reconciles)
+	}
+	remote.result = remoteSucceeded
+	if err := bot.redeemCode(ctx, 41, codes[1], true, remote); err != nil {
+		t.Fatal(err)
+	}
+	var operation, client, state string
+	var binding int64
+	err = shop.QueryRow(`SELECT o.operation_id,o.client_id,o.state,o.panel_id,o.inbound_id,d.group_id,r.use_count
+		FROM go_free_key_operations o JOIN allocation_decisions d ON d.operation_id=o.operation_id
+		JOIN redeem_codes r ON r.code=o.code WHERE o.code=?`, codes[1]).Scan(&operation, &client, &state, &target, &inbound, &binding, &used)
+	if err != nil || operation != remote.seen.ID || client != remote.seen.ClientID || state != "completed" || target != panel || inbound != 13 || binding != group || used != 1 || remote.reconciles != 2 {
+		t.Fatal(state, target, inbound, binding, used, remote.reconciles, err)
 	}
 }

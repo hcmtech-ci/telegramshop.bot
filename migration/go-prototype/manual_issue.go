@@ -22,12 +22,13 @@ type manualIssueQuote struct {
 	Devices  int64  `json:"devices"`
 	Price    int64  `json:"price_mmk"`
 	Amount   int64  `json:"amount_mmk"`
+	GroupID  int64  `json:"group_id,omitempty"`
 	PanelID  int64  `json:"panel_id"`
 	Inbound  int64  `json:"inbound_id"`
 }
 
 func (q manualIssueQuote) validate() error {
-	if q.Nonce == "" || len(q.Nonce) > 96 || strings.TrimSpace(q.Nonce) != q.Nonce || q.UserID < 1 || !cleanPanelText(q.Name, 160) || q.Plan == "" || !cleanPanelText(q.Plan, 160) || q.Days < 1 || q.Days > 3652059 || q.Devices < 1 || q.Devices > 10000 || q.Price < 0 || q.Amount < 0 || q.Amount != 0 && q.Amount != q.Price || q.PanelID < 1 || q.Inbound < 1 {
+	if q.Nonce == "" || len(q.Nonce) > 96 || strings.TrimSpace(q.Nonce) != q.Nonce || q.UserID < 1 || !cleanPanelText(q.Name, 160) || q.Plan == "" || !cleanPanelText(q.Plan, 160) || q.Days < 1 || q.Days > 3652059 || q.Devices < 1 || q.Devices > 10000 || q.Price < 0 || q.Amount < 0 || q.Amount != 0 && q.Amount != q.Price || q.GroupID < 0 || q.GroupID == 0 && (q.PanelID < 1 || q.Inbound < 1) || q.GroupID > 0 && (q.PanelID != 0 || q.Inbound != 0) {
 		return errInvalid
 	}
 	if _, err := quotaFromGB(q.QuotaGB); err != nil {
@@ -106,6 +107,9 @@ func (s financeStore) reserveManualIssue(ctx context.Context, token string, issu
 	var orderID int64
 	var state string
 	var capacityRemote *remotePanelCapacity
+	var groupQuote manualIssueQuote
+	var groupClient string
+	var selectedPanel, selectedInbound int64
 	if s.capacity != nil {
 		var encoded string
 		var existingOrder int64
@@ -116,18 +120,39 @@ func (s financeStore) reserveManualIssue(ctx context.Context, token string, issu
 			if json.Unmarshal([]byte(encoded), &quote) != nil || quote.validate() != nil {
 				return quote, 0, "", errInvalid
 			}
-			remote, err := s.capacity.remote(ctx, quote.PanelID)
-			if err != nil || now.Before(remote.ReadAt) || now.Sub(remote.ReadAt) > capacityFreshness {
-				return quote, 0, state, errCapacityUnavailable
+			if quote.GroupID > 0 {
+				groupQuote = quote
+				if len(telegramActor) == 1 {
+					if _, err := s.security.authorizeTelegram(ctx, telegramActor[0], "keys"); err != nil {
+						return quote, 0, state, errInvalid
+					}
+				} else {
+					actor, _, err := s.financialActor(ctx, token, "keys", now)
+					verified, verifyErr := s.security.recentVerification(ctx, token, now)
+					var owned bool
+					if err != nil || verifyErr != nil || !verified || s.shop.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM manual_key_issues WHERE id=? AND actor_id=?)", issueID, actor).Scan(&owned) != nil || !owned {
+						return quote, 0, state, errInvalid
+					}
+				}
+				var err error
+				groupClient, err = operationUUID()
+				if err != nil {
+					return quote, 0, state, err
+				}
+			} else {
+				remote, err := s.capacity.remote(ctx, quote.PanelID)
+				if err != nil || now.Before(remote.ReadAt) || now.Sub(remote.ReadAt) > capacityFreshness {
+					return quote, 0, state, errCapacityUnavailable
+				}
+				if _, err := s.capacity.buildView(ctx, remote); err != nil {
+					return quote, 0, state, errCapacityUnavailable
+				}
+				capacityRemote = &remote
 			}
-			if _, err := s.capacity.buildView(ctx, remote); err != nil {
-				return quote, 0, state, errCapacityUnavailable
-			}
-			capacityRemote = &remote
 		}
 	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	err := financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
+	claim := func(c *sql.Conn) error {
 		var actor, telegram int64
 		if len(telegramActor) > 0 {
 			if len(telegramActor) != 1 {
@@ -159,6 +184,9 @@ func (s financeStore) reserveManualIssue(ctx context.Context, token string, issu
 		}
 		if state != "draft" {
 			if orderID > 0 {
+				if quote.GroupID > 0 {
+					return c.QueryRowContext(ctx, "SELECT panel_id,inbound_id FROM go_provisioning_operations WHERE order_id=?", orderID).Scan(&quote.PanelID, &quote.Inbound)
+				}
 				return nil
 			}
 			return errConflict
@@ -170,11 +198,21 @@ func (s financeStore) reserveManualIssue(ctx context.Context, token string, issu
 				return errConflict
 			}
 		}
+		if quote.GroupID > 0 {
+			if quote != groupQuote || selectedPanel < 1 || selectedInbound < 1 {
+				return errCapacityUnavailable
+			}
+			quote.PanelID, quote.Inbound = selectedPanel, selectedInbound
+		}
 		var enabled int
 		if err := c.QueryRowContext(ctx, `SELECT enabled FROM panels WHERE id=?`, quote.PanelID).Scan(&enabled); err != nil || enabled != 1 {
 			return errInvalid
 		}
-		clientID, err := operationUUID()
+		clientID := groupClient
+		var err error
+		if clientID == "" {
+			clientID, err = operationUUID()
+		}
 		if err != nil {
 			return err
 		}
@@ -212,7 +250,21 @@ func (s financeStore) reserveManualIssue(ctx context.Context, token string, issu
 			return err
 		}
 		return addManualIssueAudit(ctx, c, s.security, issueID, actor, "reserved", stamp)
-	})
+	}
+	var err error
+	if groupQuote.GroupID == 0 {
+		err = financeTransaction(ctx, s.shop, claim)
+	} else {
+		op := "manual:" + groupQuote.Nonce
+		email := assignedClientEmail(groupQuote.Name, groupQuote.UserID, hashText(op))
+		err = s.capacity.allocateInGroup(ctx, groupQuote.GroupID, op, groupClient, email, func(c *sql.Conn, panel, inbound int64) error {
+			selectedPanel, selectedInbound = panel, inbound
+			return claim(c)
+		})
+		if errors.Is(err, errAllocationExists) {
+			err = financeTransaction(ctx, s.shop, claim)
+		}
+	}
 	return quote, orderID, state, err
 }
 

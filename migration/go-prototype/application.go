@@ -208,7 +208,7 @@ func runApplication() error {
 		if err := migratePanelMonitoring(ctx, shop); err != nil {
 			return err
 		}
-		if err := migrateCapacity(ctx, shop); err != nil {
+		if err := migrateAllocation(ctx, shop); err != nil {
 			return err
 		}
 		if config.telegramEnabled {

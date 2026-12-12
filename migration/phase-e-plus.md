@@ -166,3 +166,98 @@
 
 - PASS: go test ./... -count=1 -timeout=15m (226.982s) on Windows outside the sandbox using the isolated synthetic historical fixture.
 - Implementation and local verification complete. Next action: run the Linux release gates and obtain explicit Owner approval before starting E+03.
+
+## E+03 automatic allocation and overflow
+
+- Verified a clean redesign/go-core-v2 tree at 6296751d993d4bb4238cb22b33263b7daa73cb3c.
+- Started the internal allocation primitive in allocation.go. It uses group membership and active status, eligible inbound snapshots, stable ID ordering, and the E+02 transactional capacity guard. It reruns local eligibility in the write transaction and performs network reads outside it. No production callers are wired yet.
+- Resume point: add the registered additive priority and allocation-history migration; order candidates by configured priority then stable ID. Separate candidate reservation errors from caller errors and resolve existing reservations before candidate selection so retries retain the original target. Add deterministic synthetic tests before wiring checkout, manual/free issuance, and redeem. Then add the protected APIs and run the full E+03 verification matrix. Do not checkpoint this partial work.
+
+### E+03 allocator review and retry guard
+
+- Verified HEAD 6296751d993d4bb4238cb22b33263b7daa73cb3c and preserved the existing untracked allocation.go and progress edits.
+- allocation.go now detects an existing durable operation before reading candidates and checks again inside the reservation transaction. Every hold state protects the original target, including released holds. Callers must resolve the existing operation through their own recovery path. Claim errors stop selection and roll back the hold even if the caller returns a capacity error.
+- Added allocation_test.go for stable inbound order, same-panel overflow, confirmed full, duplicate operation rejection, and transactional rollback after claim failure. PASS: go test -run '^TestAllocateInGroupOverflowAndReplay$' -count=3 (15.045s).
+- Next action: add the registered v13 priority/history schema and wire configured priority ordering. Then integrate caller-specific replay and recovery with checkout/manual/free/redeem, add the protected APIs and remaining regression/restore tests, and run full verification. No production caller is wired yet and no checkpoint is warranted.
+
+### E+03 priority schema and ordering
+
+- Added allocation_schema.go with v13 panel and inbound priority tables. Lower number wins, missing values default to 1000, numeric IDs break ties. Registered fingerprint f8eac5ca67b522f9646a7b41ddfbd287c0ccf10ac3b54c4ae3d3a71063b0d6f1 and wired startup and staged restore. No production records were accessed.
+- Modified allocation.go, allocation_test.go, application.go and schema_registry.go. PASS: go test -run '^TestAllocateInGroupOverflowAndReplay$' -count=3 (10.001s), including repeated migration preserving an inbound override.
+- Added a cross-panel priority, overflow and group isolation regression. Next: collect its result, extend encrypted archive assertions to cover v13 overrides, then integrate checkout with local wallet/order writes in the allocator transaction. Manual/free/redeem, allocation history, protected priority APIs, recovery tests and full verification remain pending.
+
+- PASS: go test -run '^TestAllocateInGroup' -count=3 (13.837s). Custom panel ordering, same-group cross-panel overflow, and no cross-group reads verified.
+- PASS: go test -run '^TestVersionAwareArchives$' -count=1 -timeout=8m (20.355s). Historical archives advance to exact v13 with empty priority overrides; encrypted v13 archive retains custom panel and inbound priorities and the existing preservation assertions. Updated schema_registry_test.go.
+- Checkout resume point: provisioning.go checkoutWithTarget currently generates identity inside the wallet/order transaction. Extract the shared order-write path so grouped checkout can generate a stable identity before candidate selection and pass its writes as the allocator claim. Record selected group durably for token replay; on errAllocationExists resolve the existing checkout and verify its request parameters. Keep legacy target checkout and renewal behavior intact. Group selection UI/adapters and checkout integration have not been modified.
+
+### E+03 grouped checkout backend
+
+- Extracted writeCheckoutOrder from the legacy checkout transaction and reused it for grouped checkout. The allocator writes the durable capacity hold, allocation decision, wallet/ledger action, order, and provisioning operation in one transaction. The replay query verifies customer, plan, quoted price, and originally selected group.
+- Added allocation_decisions to unreleased v13, replacing the interim development fingerprint with 49185af3a69241317eb36429a0cf9f4a5e9d769d6f73608b7d45abe5b8125b75. It stores operation/group/panel/inbound and time; group reassignment cannot change an old operation's group binding.
+- Added authenticated GET /api/customer/server-groups and group_id support for POST /api/customer/checkout. Existing explicit-target checkout is preserved. The customer-facing Telegram and Mini App selection controls are not wired yet.
+- Changed allocation.go, allocation_schema.go, allocation_test.go, customer_finance_http.go, provisioning.go, schema_registry.go and this log.
+- PASS: go test -run 'TestAllocateInGroup|TestCheckoutAndReconciliation|TestVersionAwareArchives' -count=1 -timeout=8m (24.050s); go test -run 'TestCheckoutGroupReservesOnce' -count=3 -timeout=5m (7.053s); go vet ./... and formatting/diff checks.
+- Next: finish Mini App/Telegram group selection and add protected grouped checkout route tests, then refactor manual issue and redeem claims into the allocator transaction. Add management permissions, priorities, preview, summaries and history routes; extend archive assertions for allocation_decisions; complete concurrency/restart/failure verification. No local checkpoint until E+03 is complete.
+
+- Full suite launched: go test ./... -count=1 -timeout=15m, authorized Windows synthetic fixture run, session 25837. Collect its exit result before rerunning. Final gofmt -d on all changed Go files produced no output, and git diff --check passed.
+
+### E+03 Telegram customer selection
+
+- Retrieved session 25837 before edits: full synthetic Windows Go suite PASS (116.950s), go test ./... -count=1 -timeout=15m.
+- telegram_handlers.go now shows active group choices when capacity is wired, redirects old explicit-target buttons to group selection, and uses the Telegram chat and prompt message ID for idempotency across repeated taps. It reads the reserved target from the durable provisioning operation for admin notification. telegram_migrations.go supplies Burmese prompt defaults.
+- No customer Mini App frontend calling the Go route was found in the Go module. The authenticated group-list and group_id checkout API from the preceding substep remains available.
+- Next: collect focused session 8065 (go test -run 'TestTelegram|TestCheckoutGroupReservesOnce|TestAllocateInGroup' -count=1 -timeout=8m), add direct mocked group callback coverage, then wire manual/free/redeem issuance into the allocator, add protected management endpoints and finish verification.
+- Session 8065 PASS (17.650s). Next action is the direct mocked Telegram group callback regression, then manual issuance. Final gofmt -d and git diff --check passed for the Telegram edits.
+
+### E+03 callback coverage and grouped manual issuance
+
+- Telegram callback test added in telegram_bot_test.go. First run exposed a missing injected clock in the mock bot fixture; fixed the fixture without changing assertions. PASS three times for legacy target button redirect, inactive group, unavailable capacity, and duplicate clicks sharing one debit and hold.
+- manual_issue.go accepts a group-bound draft. The existing permission and verification checks run before its transactional writes. Allocation supplies the target and identity to the existing order, user creation, wallet and audit logic. A replay loads the persisted target from the provisioning operation; it does not select another panel. manual_issue_http.go accepts group_id in place of panel_id/inbound_id on the protected preview endpoint. Existing explicit-target drafts are supported.
+- allocation_test.go verifies free issuance for an unknown Telegram ID, wallet-charged issuance, unauthorized actor rejection, and duplicate confirmation returning the same order and target. This verifies local reservation, not live provisioning.
+- PASS: go test -run '^TestManualIssueGroupReservesFreeAndPaid$|^TestTelegramCheckoutGroupCallbacks$|^TestFinanceRoutes' -count=3 -timeout=8m (19.060s). The earlier full suite predates these changes and is not final verification.
+- Phase F frontend contract: authenticated GET /api/customer/server-groups returns id, name, country_code; POST /api/customer/checkout accepts group_id with plan_id, price_mmk, and idempotency_key. Keep the key stable across retries and omit panel_id and inbound_id for grouped checkout. Group routes still need dedicated authenticated response-contract tests.
+- Exact next action: integrate the redeem/free-key claim transaction with allocateInGroup, preserving in-progress and uncertain targets before checking fresh capacity. Add the Admin Telegram manual group selector, protected management API, authenticated customer API tests, current-schema allocation decision archive assertions, and final full verification. Do not checkpoint yet.
+
+### E+03 Admin Telegram group selection
+
+- telegram_handlers.go now lists active groups for manual key issuance when capacity is configured. Group selection rechecks the Admin keys permission, flow nonce, and active group before saving a group-bound draft. The existing explicit confirmation invokes the audited allocator and provision flow. Legacy explicit target callbacks remain supported.
+- Added editable Burmese group prompt and confirmation defaults in telegram_migrations.go, with required confirmation placeholders. The group confirmation includes recipient, terms and exact charge. Free and paid reservations retain the existing manual issue logic.
+- PASS: go test -run 'TestManualIssueGroup|TestTelegramAdminWalletAndManualIssue|TestTelegramCheckoutGroup' -count=1 -timeout=5m (9.737s). This exercises grouped reservation and existing Telegram flows, but not the new Admin group callback directly.
+- Next action: add a mock Admin group callback test. For redeem, persist explicit group binding on newly issued redeem batches while retaining legacy target rows; extract the existing claim as a callback and invoke it inside allocateInGroup. For existing operations, load their persisted target before capacity reads; retry confirmed failures only on that target and reconcile uncertain outcomes. Then add the protected management APIs, Mini App contract tests, archive/recovery assertions and final full verification. No checkpoint yet.
+
+### E+03 Admin callback verification and allocation management routes
+
+- Added TestTelegramAdminGroupIssueCallbacks in telegram_bot_test.go with synthetic SQLite, mocked Telegram HTTP and simulated uncertain provisioning. Verified permission denial, paused groups, linked-ID revocation between preview and confirm, capacity loss after preview, editable Burmese confirmation text, free and paid wallet effects, and repeated confirmation preserving the uncertain operation and its target. Initial mock attempted to null the Owner Telegram ID and correctly hit the schema CHECK; adjusted the fixture to relink to another synthetic ID. PASS three times (6.789s).
+- Added allocation_http.go and registered routes under the existing panels permission/session/Origin/CSRF middleware in capacity_http.go. POST panel and inbound allocation-priority routes validate priority and write a capacity audit entry atomically. GET /api/allocation/decisions returns the latest 100 group/panel/inbound decisions and timestamps without operation IDs or credentials.
+- PASS: go vet ./...; gofmt on changed Go files; git diff --check; go test -run 'TestCapacityManagement|TestTelegramAdminGroupIssueCallbacks' -count=1 -timeout=5m (5.961s). Existing capacity permission tests still pass; dedicated assertions for the new management routes remain pending.
+- Resume: wire group-bound redeem/free keys as previously described, then build read-only summaries/preview without calling the writing snapshot helper. Add dedicated protected priority/history and Mini App contracts, current archive decision assertions, recovery/concurrency and final suite. No new checkpoint.
+
+### E+03 group-bound redeem and free keys
+
+- free_keys.go creates grouped free-key/redeem batches with explicit durable group bindings. A new grouped redemption claims the existing one-use code, writes the provisioning operation and event, and reserves capacity under one transaction. Failed allocation leaves the code usable. Existing operations get their persisted target before any capacity read; confirmed failures use that target, and uncertain operations retain existing reconciliation. Final delivery records the originally allocated panel/inbound on the free key. Legacy explicit-target codes retain their path.
+- telegram_handlers.go and free_keys.go expose active groups for new Admin Telegram redeem batches with confirmation. Added the free_key_allocation_groups table to unreleased v13 and registered fingerprint d60041f7127b4ff9f372db9eef293dd9717c95a1ad43971e360d03997cdfd4c1 in schema_registry.go.
+- PASS: go test -run 'TestRedeemBatch|TestAllocateInGroup|TestVersionAwareArchives' -count=1 -timeout=8m (27.927s). PASS: go test -run '^TestGroupedRedeemCapacityAndReplay$' -count=3 -timeout=5m (7.223s). Synthetic test verifies no code consumption when unavailable and one remote create on duplicate redemption after capacity returns.
+- Next: implement side-effect-free group summary and preview using read-only reservation accounting and the same candidate ordering; add focused management and Mini App contracts, explicit allocation history and group-bound free-key archive assertions, grouped concurrency/restart/uncertain recovery, and final full verification. Direct mock coverage of the new redeem batch callbacks remains pending. Do not checkpoint yet.
+
+### E+03 group capacity, preview, and API/restore contracts
+
+- allocation_summary.go and allocation_http.go expose protected GET /api/server-groups/{group}/allocation-capacity and GET /api/server-groups/{group}/allocation/preview. Reuse the actual allocator's panel/inbound ordering. Summary includes configured panel and eligible inbound limits, effective capacity, fresh client/hold counts, and available/full/paused/temporarily_unavailable states. For partial panel outages, remaining counts cover fresh panels only and fresh=false marks incomplete coverage.
+- capacity.go shares the existing snapshot accounting with a non-recording mode; preview does not publish the sync watermark or transition confirmed reservations. Tests verify priority selection, observed-client deduplication, no durable changes, and rejection of stale and paused capacity.
+- capacity_test.go checks owner access, denied panel permission, missing session, invalid Origin/CSRF, invalid priorities, audited writes, protected summary/preview/history and response redaction. finance_http_test.go verifies authenticated Mini App group listing, stale/missing initData rejection, paused group refusal, mixed target rejection, scoped customer order reads and checkout replay with one debit.
+- schema_registry_test.go verifies encrypted restoration of allocation decisions, redeem group binding and unused count in addition to existing priorities, reservations, wallet, provisioning and renewal assertions.
+- PASS: focused capacity/allocator/grouped redeem (29.890s), TestAllocationPreviewReadOnly three times (9.197s), capacity management/preview (7.551s), TestVersionAwareArchives (23.911s), and TestFinanceRoutes (6.481s).
+- Next action: collect full and repeated test outputs. Add explicit concurrent mixed-flow and grouped uncertain/restart tests, and targeted management assertions that existing target rows and keys are unchanged by priority writes. No checkpoint before those gates.
+- Verification session 56417 runs vet, full Go suite, then repeated capacity/allocator/redeem regression tests; collect the session result before repeating.
+
+### E+03 final stabilization
+
+- Retrieved session 56417: full Go suite PASS (114.723s), repeated capacity/allocator/redeem regressions PASS (124.553s), both before this stabilization diff.
+- allocation_test.go: barrier-synchronized grouped checkout, free manual, paid manual and redeem all compete for two slots on the same panel/inbound. At most two durable holds, exactly two winning decisions, correct charges and code use, and no duplicate redeem Create. PASS five times before the redeem state fix (34.408s); final run pending.
+- Grouped checkout restart test verifies success, failure/refund and unknown outcomes against the original operation/client/group/panel/inbound, with one Create and one Reconcile. PASS three times (45.416s). Priority-change test verifies new target ordering, full-group rejection and unchanged issued key, existing allocation and renewal row. PASS three times (11.831s).
+- Grouped redeem restart regression exposed an existing CAS mismatch: a freshly inserted operation was reserved in SQLite while its in-memory State was empty. free_keys.go now initializes State to reserved, letting the first claim transition once to working. free_keys_test.go verifies an interrupted grouped redeem keeps its one-use claim and reconciles the same target/identity without another Create.
+- Independent direct 3X-UI writers can add clients after a remote snapshot and before a local reservation. HCM SQLite transactions serialize HCM operations only. Linux restore, race detection, power-loss, performance and live interoperability remain release gates.
+- Resume: collect repeated final regression session 17196 and the final full suite; review staged source/test/docs only and checkpoint only if local acceptance passes.
+- Final repeated regression session 17196 PASS (140.154s, count=5): mixed-flow concurrency, grouped checkout and redeem recovery, legacy redeem restart, and priority safety. Final full suite session 85295 still running.
+
+- Final Windows synthetic full Go suite PASS (237.078s), go test ./... -count=1 -timeout=15m. This includes historical/current encrypted restore and existing renewal regressions. go vet ./..., gofmt -d on changed Go files, and staged/unstaged diff checks passed.
+- Local E+03 acceptance complete. Next action: retain the release gates above and await explicit Owner approval before beginning E+04.
