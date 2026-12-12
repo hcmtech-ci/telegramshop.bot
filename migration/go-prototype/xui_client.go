@@ -246,42 +246,47 @@ type panelInbound struct {
 }
 
 func (c *xuiClient) inbounds(ctx context.Context) ([]panelInbound, error) {
+	rows, _, err := c.inboundsSnapshot(ctx)
+	return rows, err
+}
+
+func (c *xuiClient) inboundsSnapshot(ctx context.Context) ([]panelInbound, time.Time, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	if time.Since(c.readAt) < 5*time.Second && c.readRows != nil {
-		return c.readRows, nil
+		return c.readRows, c.readAt, nil
 	}
 	var gen uint64
 	if c.access.Mode == "session" {
 		var err error
 		gen, err = c.authenticate(ctx, 0)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 	}
 	path := "/panel/api/inbounds/list"
 	status, result, err := c.call(ctx, http.MethodGet, path, nil)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if (status == 401 || status == 404) && c.access.Mode == "session" {
 		if _, err := c.authenticate(ctx, gen); err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		status, result, err = c.call(ctx, http.MethodGet, path, nil)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 	}
 	if status == 401 || status == 403 {
-		return nil, errPanelAuth
+		return nil, time.Time{}, errPanelAuth
 	}
 	if status != 200 || !result.Success {
-		return nil, errPanelProtocol
+		return nil, time.Time{}, errPanelProtocol
 	}
 	rows, err := normalizePanelInbounds(result.Object, time.Now())
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	known := c.onlineEmails(ctx)
 	if known != nil {
@@ -289,7 +294,7 @@ func (c *xuiClient) inbounds(ctx context.Context) ([]panelInbound, error) {
 	}
 	count := panelOnlineCount(rows, known)
 	c.readAt, c.readRows, c.readOnline = time.Now(), rows, count
-	return rows, nil
+	return rows, c.readAt, nil
 }
 
 func (c *xuiClient) onlineCount(ctx context.Context) *int {

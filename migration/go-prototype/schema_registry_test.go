@@ -66,6 +66,10 @@ func TestVersionAwareArchives(t *testing.T) {
 	if _, err := phaseCFinance.checkout(ctx, 41, 9, 3000, "archived-reservation", time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	var operationID string
+	if err := phaseCFinance.shop.QueryRow("SELECT operation_id FROM go_provisioning_operations WHERE state='reserved'").Scan(&operationID); err != nil {
+		t.Fatal(err)
+	}
 	carbon := archive(phaseC, "phase-c-checkout.enc")
 	if err := migratePanelAuth(ctx, open(phaseC, "shop.sqlite3")); err != nil {
 		t.Fatal(err)
@@ -90,6 +94,20 @@ func TestVersionAwareArchives(t *testing.T) {
 	if err := migrateCapacity(ctx, open(phaseC, "shop.sqlite3")); err != nil {
 		t.Fatal(err)
 	}
+	dbV12 := open(phaseC, "shop.sqlite3")
+	if _, err := dbV12.Exec(`
+		INSERT INTO server_groups VALUES(301,'fixture-jp','Fixture Japan','JP',42,'paused','fixture','fixture');
+		INSERT INTO panel_group_assignments VALUES(7,301,1,'fixture');
+		INSERT INTO panel_capacity_limits VALUES(7,33,1,'fixture');
+		INSERT INTO inbound_capacity_limits VALUES(7,13,4,1,'fixture');
+		INSERT INTO capacity_reservations VALUES
+			('fixture-pending',7,13,'pending','','reserved','fixture','fixture'),
+			('fixture-observed',7,13,'observed','','observed','fixture','fixture'),
+			('fixture-unknown',7,13,'unknown','','uncertain','fixture','fixture');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
 	phaseEPlusCapacity := archive(phaseC, "phase-e-plus-capacity.enc")
 	baseline := archive(phaseB, "phase-b.enc")
 	python, err := os.ReadFile(filepath.Join(source, "backup.enc"))
@@ -126,6 +144,29 @@ func TestVersionAwareArchives(t *testing.T) {
 			}
 			if err := db.QueryRow("SELECT balance,(SELECT sum(delta) FROM ledger WHERE user_id=41) FROM users WHERE id=41").Scan(&wallet, &ledger); err != nil || wallet != want || ledger != wallet {
 				t.Fatal(wallet, ledger, err)
+			}
+			expect := func(query, want string) {
+				t.Helper()
+				var got string
+				if err := db.QueryRow(query).Scan(&got); err != nil || got != want {
+					t.Errorf("restore assertion %q: got %q, want %q (error %v)", query, got, want, err)
+				}
+			}
+			expect("SELECT username FROM users WHERE id=41", "sample_customer")
+			expect("SELECT note FROM ledger WHERE user_id=41 AND delta=6000", "sample")
+			expect("SELECT json_extract(client_info,'$.sub_id') FROM orders WHERE id=11 AND panel_id=7 AND inbound_id=13", "fixture-sub")
+			expect("SELECT client_email FROM key_renewals WHERE key_id=11 AND plan_id=9", "fixture-client")
+			if operations == 1 {
+				expect("SELECT operation_id FROM go_provisioning_operations WHERE state='reserved'", operationID)
+			}
+			if name == "phase-e-plus-capacity" {
+				expect("SELECT display_name||':'||country_code||':'||priority||':'||status FROM server_groups WHERE stable_id='fixture-jp'", "Fixture Japan:JP:42:paused")
+				expect("SELECT group_id FROM panel_group_assignments WHERE panel_id=7", "301")
+				expect("SELECT max_clients FROM panel_capacity_limits WHERE panel_id=7", "33")
+				expect("SELECT max_clients FROM inbound_capacity_limits WHERE panel_id=7 AND inbound_id=13", "4")
+				expect("SELECT state||':'||client_id FROM capacity_reservations WHERE operation_id='fixture-pending' AND panel_id=7 AND inbound_id=13", "reserved:pending")
+				expect("SELECT state||':'||client_id FROM capacity_reservations WHERE operation_id='fixture-observed' AND panel_id=7 AND inbound_id=13", "observed:observed")
+				expect("SELECT state||':'||client_id FROM capacity_reservations WHERE operation_id='fixture-unknown' AND panel_id=7 AND inbound_id=13", "uncertain:unknown")
 			}
 			var count int
 			if err := db.QueryRow("SELECT count(*) FROM go_provisioning_operations WHERE state='reserved'").Scan(&count); err != nil || count != operations {

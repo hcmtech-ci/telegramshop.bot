@@ -139,13 +139,11 @@ func (s *capacityService) remote(ctx context.Context, panelID int64) (remotePane
 	if err != nil {
 		return remotePanelCapacity{}, errPanelTransport
 	}
-	rows, err := client.inbounds(ctx)
+	rows, readAt, err := client.inboundsSnapshot(ctx)
 	if err != nil {
 		return remotePanelCapacity{}, err
 	}
-	client.readMu.Lock()
-	readAt := client.readAt
-	client.readMu.Unlock()
+
 	now := time.Now()
 	if s.now != nil {
 		now = s.now()
@@ -219,6 +217,22 @@ func reservationMatches(remote remotePanelCapacity, inboundID int64, id, email s
 		return false
 	}
 	return true
+}
+
+func validateCapacitySnapshot(ctx context.Context, c *sql.Conn, remote remotePanelCapacity) error {
+	var stamp string
+	err := c.QueryRowContext(ctx, "SELECT synced_at FROM panel_capacity_sync WHERE panel_id=?", remote.PanelID).Scan(&stamp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	latest, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil || remote.ReadAt.Before(latest) {
+		return errCapacityUnavailable
+	}
+	return nil
 }
 
 func capacityUsageTx(ctx context.Context, c *sql.Conn, remote remotePanelCapacity) (capacityUsage, error) {
@@ -352,6 +366,9 @@ func (s *capacityService) buildView(ctx context.Context, remote remotePanelCapac
 	view.PanelID, view.Fresh, view.Status = remote.PanelID, true, "current"
 	view.Inbounds = []inboundCapacity{}
 	err = financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
+		if err := validateCapacitySnapshot(ctx, c, remote); err != nil {
+			return err
+		}
 		stamp := remote.ReadAt.UTC().Format(time.RFC3339Nano)
 		if _, err := c.ExecContext(ctx, `INSERT INTO panel_capacity_sync(panel_id,synced_at,inbound_counts_json) VALUES(?,?,?)
 			ON CONFLICT(panel_id) DO UPDATE SET synced_at=excluded.synced_at,inbound_counts_json=excluded.inbound_counts_json`, remote.PanelID, stamp, encoded); err != nil {
@@ -449,6 +466,9 @@ func reserveCapacityTx(ctx context.Context, c *sql.Conn, remote remotePanelCapac
 		}
 		resumeReleased = true
 	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err := validateCapacitySnapshot(ctx, c, remote); err != nil {
 		return err
 	}
 	actual, ok := remote.ByInbound[inboundID]

@@ -147,3 +147,22 @@
 
 - Final Windows full suite outside sandbox: PASS (254.578s), go test ./... -count=1 -timeout=15m.
 - Next action after stabilization checkpoint: reproduce the overlapping-snapshot capacity issue with a deterministic test, then verify customized v12 archive contents and run the Linux gates. E+02 is not ready for E+03.
+
+## E+02 final stabilization
+
+- Starting checkpoint: 545416a3e5782c7421e34543fbe06ecc2194fc0e on redesign/go-core-v2, initially clean.
+- Reproduced before the fix: TestCapacityObsoleteSnapshotAfterObservation failed with "obsolete snapshot must fail closed, got <nil>". The test orders transactions deterministically: old snapshot, confirmed hold, newer observation, delayed old allocation.
+- Reused the durable per-panel sync timestamp as a watermark. The view rejects older samples before publishing or recording observations. Allocation checks that watermark in the same SQLite write transaction as reservation insertion. Existing operations keep their idempotent result. The panel client returns rows with their timestamp under the same lock. Remote network reads stay outside database writes.
+- Extended the version-aware encrypted restore test to check custom group metadata and assignment, panel and inbound overrides, reserved/observed/uncertain holds, operation IDs, and historical account, ledger, key and renewal records.
+- Files: capacity.go, capacity_test.go, xui_client.go, schema_registry_test.go, and this log.
+- PASS: go test -run 'TestCapacity|TestLegacyTargetless' -count=1 -timeout=8m (42.908s).
+- Direct 3X-UI writers can still create clients between the snapshot and allocation. The database serializes HCM transactions only; strict global enforcement is not guaranteed.
+- Resume point: collect final full suite, archive, repeated concurrency, vet, formatting and diff results. Commit only after verification. Linux race, restore, power-loss, performance and live interoperability remain release gates.
+
+- PASS: go test -run '^TestVersionAwareArchives$' -count=1 -timeout=8m (64.306s), including all new preservation assertions.
+- PASS: go test -run 'TestCapacityObsoleteSnapshotAfterObservation|TestCapacityConcurrentReservations' -count=5 -timeout=10m (71.054s), go vet ./..., gofmt -d on all changed Go files, and git diff --check.
+- Race detection NOT VERIFIED. With CGO_ENABLED=1, the Windows command exited at setup with "cannot find package", gcc/clang were absent from PATH, and WSL discovery failed with "The file cannot be accessed by the system." On disposable Linux with the Python fixture dependencies and gcc, run bash verify-linux.sh from migration/go-prototype.
+- Resume point: collect the final full suite result from session 21580, then review and commit this stabilization diff if it passes.
+
+- PASS: go test ./... -count=1 -timeout=15m (226.982s) on Windows outside the sandbox using the isolated synthetic historical fixture.
+- Implementation and local verification complete. Next action: run the Linux release gates and obtain explicit Owner approval before starting E+03.

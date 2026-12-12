@@ -470,3 +470,49 @@ func TestCapacityManagementAPIRequiresPermissionCSRFAndAudits(t *testing.T) {
 		t.Fatal("Admin without panel permission changed capacity", response.Code)
 	}
 }
+
+func TestCapacityObsoleteSnapshotAfterObservation(t *testing.T) {
+	shop, _ := capacityFixture(t)
+	ctx := context.Background()
+	var panel int64
+	if err := shop.QueryRow("SELECT id FROM panels WHERE name='Capacity fixture'").Scan(&panel); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	old, _ := syntheticCapacityRead(panel, 13, 0, now.Add(-time.Second))(ctx, panel)
+	newer, _ := syntheticCapacityRead(panel, 13, 0, now)(ctx, panel)
+	newer.PanelIDs["uuid:existing"] = true
+	newer.ByInbound[13] = remoteInboundCapacity{Count: 1, Eligible: true, IDs: map[string]bool{"existing": true}}
+	if _, err := shop.Exec("UPDATE capacity_defaults SET max_panel_clients=1,max_inbound_clients=1"); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(snapshot remotePanelCapacity, operation, client string) error {
+		return financeTransaction(ctx, shop, func(c *sql.Conn) error {
+			return reserveCapacityTx(ctx, c, snapshot, operation, 13, client, "", now)
+		})
+	}
+	if err := reserve(old, "first", "existing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := financeTransaction(ctx, shop, func(c *sql.Conn) error {
+		return setReservationState(ctx, c, "first", "confirmed", now.UTC().Format(time.RFC3339Nano))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := capacityService{shop: shop, now: func() time.Time { return now }}
+	if _, err := s.buildView(ctx, newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := reserve(old, "second", "new"); !errors.Is(err, errCapacityUnavailable) {
+		t.Fatalf("obsolete snapshot must fail closed, got %v", err)
+	}
+	if _, err := s.buildView(ctx, old); !errors.Is(err, errCapacityUnavailable) {
+		t.Fatalf("obsolete overview must fail closed, got %v", err)
+	}
+	if err := reserve(newer, "second", "new"); !errors.Is(err, errCapacityFull) {
+		t.Fatalf("current snapshot must enforce the limit, got %v", err)
+	}
+	if err := reserve(old, "first", "existing"); err != nil {
+		t.Fatalf("existing operation must remain idempotent: %v", err)
+	}
+}
