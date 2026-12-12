@@ -126,7 +126,16 @@ func (b goTelegramBot) inspectReminderKey(ctx context.Context, key reminderKey, 
 			remaining = 0
 		}
 	}
-	if current.Expiry > 0 {
+	var schemaVersion int
+	if err := b.shop.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schemaVersion); err != nil {
+		return err
+	}
+	legacyExpiry := schemaVersion < 16
+	if schemaVersion >= 16 && current.Expiry > 0 {
+		err := b.queueRetentionExpiry(ctx, key, saved, current.Expiry, now)
+		legacyExpiry = errors.Is(err, sql.ErrNoRows)
+	}
+	if legacyExpiry && current.Expiry > 0 {
 		if current.Expiry <= now.UnixMilli() {
 			body := b.template(ctx, "reminder_expired", "သင့် {plan} Key သက်တမ်းကုန်ပါပြီ။ Renewal တောင်းဆိုရန် /renew ကိုရွေးပါ။", map[string]string{"plan": key.Plan})
 			if err := b.queueReminder(ctx, key, "expired", body, now, 0); err == nil {

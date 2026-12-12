@@ -66,6 +66,7 @@ var goTemplateRequired = map[string][]string{
 	"allocation_drain_left":          {"panel"},
 	"allocation_maintenance_entered": {"panel"},
 	"allocation_maintenance_left":    {"panel"},
+	"retention_expiry":               {"plan", "expiry"},
 	"capacity_warning":               {"panel", "inbound", "used", "limit"},
 	"capacity_full":                  {"panel", "inbound", "used", "limit"},
 	"capacity_recovered":             {"panel", "inbound", "used", "limit"},
@@ -1953,6 +1954,9 @@ func (b goTelegramBot) requestRenewal(ctx context.Context, chat, user int64, kin
 			return err
 		}
 		stamp := b.now().UTC().Format(time.RFC3339Nano)
+		if err := guardKeyRenewal(ctx, c, kind, keyID, b.now()); err != nil {
+			return err
+		}
 		result, err := c.ExecContext(ctx, `INSERT INTO key_renewals(key_kind,key_id,user_id,panel_id,inbound_id,client_email,plan_id,plan_name,purchased_bytes,duration_days,price_mmk,status,created_at)
  VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?)`, map[string]string{"order": "o", "free": "f"}[kind], keyID, user, panel, inbound, email, planID, name, bytes, days, price, stamp)
 		if err != nil {

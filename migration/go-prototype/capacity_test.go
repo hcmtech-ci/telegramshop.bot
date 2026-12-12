@@ -382,7 +382,7 @@ func TestCapacityManagementAPIRequiresPermissionCSRFAndAudits(t *testing.T) {
 		return db
 	}
 	shop, admin := open("shop.sqlite3"), open("admin.sqlite3")
-	if err := migrateCapacityAlerts(context.Background(), shop); err != nil {
+	if err := migrateCleanupReview(context.Background(), shop); err != nil {
 		t.Fatal(err)
 	}
 	var panelID int64
@@ -527,7 +527,7 @@ func TestCapacityManagementAPIRequiresPermissionCSRFAndAudits(t *testing.T) {
 	}
 	statusRoute := fmt.Sprintf("/api/panels/%d/allocation-status", panelID)
 	settingsRoute := fmt.Sprintf("/api/panels/%d/capacity-alert-settings", panelID)
-	routes := []string{statusRoute, settingsRoute, "/api/allocation/alerts"}
+	routes := []string{statusRoute, settingsRoute, "/api/allocation/alerts", "/api/key-cleanup/settings", "/api/key-cleanup/history"}
 	check := func(token string, want int) {
 		t.Helper()
 		for _, route := range routes {
@@ -578,6 +578,76 @@ func TestCapacityManagementAPIRequiresPermissionCSRFAndAudits(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(adminToken, stmt.want)
+	}
+	policy := url.Values{"csrf": {csrfValue(ownerToken)}, "retention_days": {"12"}, "cleanup_enabled": {"false"}, "notify_deleted": {"true"}, "expiry_lead_days": {"[3,1,0]"}, "cleanup_lead_days": {"[3,1]"}}
+	policyRoute := "/api/key-cleanup/settings"
+	if res := call(ownerToken, http.MethodPost, policyRoute, policy, "https://wrong.test"); res.Code != 403 {
+		t.Fatal(res.Code)
+	}
+	policy.Del("csrf")
+	if res := call(ownerToken, http.MethodPost, policyRoute, policy, origin); res.Code != 403 {
+		t.Fatal(res.Code)
+	}
+	policy.Set("csrf", csrfValue(adminToken))
+	if res := call(adminToken, http.MethodPost, policyRoute, policy, origin); res.Code != 403 {
+		t.Fatal(res.Code)
+	}
+	policy.Set("csrf", csrfValue(ownerToken))
+	if res := call(ownerToken, http.MethodPost, policyRoute, policy, origin); res.Code != 204 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	policy.Set("retention_days", "2")
+	if res := call(ownerToken, http.MethodPost, policyRoute, policy, origin); res.Code != 400 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	policy.Set("retention_days", "10")
+	if res := call(ownerToken, http.MethodPost, policyRoute, policy, origin); res.Code != 409 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if res := call(ownerToken, http.MethodGet, policyRoute, nil, origin); res.Code != 200 || !strings.Contains(res.Body.String(), `"automatic_deletion_available":false`) || !strings.Contains(res.Body.String(), `"retention_days":12`) {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if res := call(ownerToken, http.MethodGet, "/api/key-cleanup/preview/order/11", nil, origin); res.Code != 404 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	modeRoute := fmt.Sprintf("/api/panels/%d/cleanup-policy", panelID)
+	if res := call("", http.MethodGet, modeRoute, nil, origin); res.Code != 401 {
+		t.Fatal(res.Code)
+	}
+	formMode := url.Values{"mode": {"automatic"}, "declared_version": {"v3.12.0"}, "expected_revision": {"0"}, "expected_affected_keys": {"0"}, "confirm": {"true"}}
+	if res := post(modeRoute, formMode); res.Code != 400 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	formMode.Set("mode", "disabled")
+	if res := post(modeRoute, formMode); res.Code != 204 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if res := post(modeRoute, formMode); res.Code != 409 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if res := call(ownerToken, http.MethodGet, modeRoute, nil, origin); res.Code != 200 || !strings.Contains(res.Body.String(), `"mode":"disabled"`) {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if _, err := shop.Exec(`UPDATE orders SET status='completed',client_info='{"uuid":"fixture-review-id","email":"fixture-review","sub_id":"fixture-review-sub"}' WHERE id=11;
+		INSERT INTO go_provisioning_operations(operation_id,order_id,client_id,panel_id,inbound_id,state,updated_at,client_email,subscription_id)
+		VALUES('fixture-review',11,'fixture-review-id',7,13,'completed','fixture','fixture-review','fixture-review-sub')`); err != nil {
+		t.Fatal(err)
+	}
+	reviewPath := "/api/key-cleanup/review/order/11"
+	reviewForm := url.Values{"confirm": {"true"}, "expected_state": {"none"}, "expected_revision": {"0"}, "state": {"confirmed_deletion"}}
+	if res := post(reviewPath, reviewForm); res.Code != 400 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	reviewForm.Set("state", "pending_review")
+	if res := post(reviewPath, reviewForm); res.Code != 204 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if res := post(reviewPath, reviewForm); res.Code != 409 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	res := call(ownerToken, http.MethodGet, "/api/key-cleanup/preview/order/11", nil, origin)
+	if res.Code != 200 || !strings.Contains(res.Body.String(), `"review_state":"pending_review"`) || strings.Contains(res.Body.String(), "fixture-review-id") {
+		t.Fatal(res.Code, res.Body.String())
 	}
 	if err := security.revoke(ctx, adminToken); err != nil {
 		t.Fatal(err)

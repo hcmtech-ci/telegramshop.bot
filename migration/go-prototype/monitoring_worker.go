@@ -15,16 +15,17 @@ import (
 )
 
 type monitoringWorker struct {
-	shop       *sql.DB
-	admin      *sql.DB
-	panels     panelStore
-	panelCache *panelReadCache
-	monitors   *monitorReads
-	botToken   string
-	started    time.Time
-	now        func() time.Time
-	send       func(context.Context, string, int64, string) error
-	pollPanel  func(context.Context, panelMonitoringConfig) pollResult
+	shop                *sql.DB
+	admin               *sql.DB
+	panels              panelStore
+	panelCache          *panelReadCache
+	monitors            *monitorReads
+	botToken            string
+	started             time.Time
+	now                 func() time.Time
+	send                func(context.Context, string, int64, string) error
+	readRetentionClient func(context.Context, managedCleanupKey) (xuiClientSnapshot, error)
+	pollPanel           func(context.Context, panelMonitoringConfig) pollResult
 }
 
 type panelMonitoringConfig struct {
@@ -294,6 +295,23 @@ func (w monitoringWorker) drainOutbox(ctx context.Context, now time.Time) {
 				_, _ = w.shop.ExecContext(ctx, "UPDATE go_notification_outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL", now.UTC().Format(time.RFC3339Nano), n.id)
 			}
 			if !ready {
+				continue
+			}
+		}
+		if retire, hold := w.legacyManagedExpiryNotice(ctx, n.id); retire || hold {
+			if retire {
+				_, _ = w.shop.ExecContext(ctx, "UPDATE go_notification_outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL", now.UTC().Format(time.RFC3339Nano), n.id)
+			}
+			continue
+		}
+		if strings.HasPrefix(n.id, "tg-retention:") {
+			ready, obsolete := w.retentionNoticeStatus(ctx, n.id, n.recipient, now)
+			if !ready {
+				if obsolete {
+					_, _ = w.shop.ExecContext(ctx, "UPDATE go_notification_outbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL", now.UTC().Format(time.RFC3339Nano), n.id)
+				} else {
+					_, _ = w.shop.ExecContext(ctx, "UPDATE go_notification_outbox SET next_attempt_at=? WHERE id=? AND delivered_at IS NULL", now.Add(time.Minute).UTC().Format(time.RFC3339Nano), n.id)
+				}
 				continue
 			}
 		}

@@ -220,6 +220,19 @@ func reservationMatches(remote remotePanelCapacity, inboundID int64, id, email s
 }
 
 func validateCapacitySnapshot(ctx context.Context, c *sql.Conn, remote remotePanelCapacity) error {
+	var version int
+	if err := c.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version >= 16 {
+		var blocked bool
+		if err := c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM key_cleanup_operations WHERE panel_id=? AND state IN ('processing','retry_pending','uncertain','review'))`, remote.PanelID).Scan(&blocked); err != nil {
+			return err
+		}
+		if blocked {
+			return errCapacityUnavailable
+		}
+	}
 	var stamp string
 	err := c.QueryRowContext(ctx, "SELECT synced_at FROM panel_capacity_sync WHERE panel_id=?", remote.PanelID).Scan(&stamp)
 	if errors.Is(err, sql.ErrNoRows) {

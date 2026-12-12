@@ -343,6 +343,7 @@ func seedTelegramTemplateDefaults(ctx context.Context, shop *sql.DB) error {
 	for key, body := range allocationModeTemplates {
 		defaults[key] = body
 	}
+	defaults["retention_expiry"] = retentionExpiryTemplate
 	for key, body := range defaults {
 		if _, err := shop.ExecContext(ctx, "INSERT OR IGNORE INTO bot_message_templates(template_key,body) VALUES(?,?)", key, body); err != nil {
 			return err

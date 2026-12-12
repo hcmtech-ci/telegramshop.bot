@@ -94,6 +94,9 @@ func (s financeStore) processRenewal(ctx context.Context, token string, id int64
 		if live != op {
 			return errConflict
 		}
+		if err := guardKeyRenewal(ctx, c, op.KeyKind, op.KeyID, now); err != nil {
+			return err
+		}
 		if reconcile {
 			if op.State != "recovery" {
 				return errConflict
@@ -187,6 +190,9 @@ func (s financeStore) processRenewal(ctx context.Context, token string, id int64
 				return err
 			}
 			if hasReminderTable == 1 {
+				if _, err := c.ExecContext(finish, "UPDATE go_notification_outbox SET delivered_at=? WHERE delivered_at IS NULL AND id LIKE ?", stamp, fmt.Sprintf("tg-retention:%s:%d:%%", op.KeyKind, op.KeyID)); err != nil {
+					return err
+				}
 				if _, err := c.ExecContext(finish, "DELETE FROM go_telegram_reminder_state WHERE key_kind=? AND key_id=?", op.KeyKind, op.KeyID); err != nil {
 					return err
 				}
