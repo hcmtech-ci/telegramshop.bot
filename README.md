@@ -43,15 +43,16 @@ The Python application is the current supported product baseline. Its source inc
 
 The Go backend and Telegram Bot are an opt-in migration prototype in `migration/go-prototype`. Phase E adds Go Telegram functionality over the compatible SQLite schema. It is not yet feature parity and must not be run concurrently with the Python polling bot using the same token. The Admin Web UI, complete Mini App parity, automatic panel allocation, production installer/update system for Go, and a production cutover are not implemented as Go migration deliverables.
 
-**Current migration phase:** Phase E implementation is complete in the current working tree. E5 message-template coverage and Admin Telegram interaction checks are implemented. The Windows full-suite restore failures and Linux release gates listed below remain unresolved; this is not a production release or migration approval.
+**Current migration phase:** Phase E+07, **Automatic Renewal & Customer Financial Protection**, has passed local acceptance under the revised Owner-approved scope on `redesign/go-core-v2` (schema v20). Recurring automatic purchases have been permanently removed. This phase covers customer-consented, per-key automatic renewal only. The Go implementation remains a development prototype and is not approved for production cutover.
 
 ### Status labels
 
 - **Implemented in Python source:** current bot, Admin Web App, Mini App endpoints, SQLite business/security stores, XUI adapter, monitoring and backup workflows.
-- **Implemented in Go prototype:** opt-in Telegram operations, customer maintenance/pause gate, durable support and broadcast operations, free-key/redeem flows, reminders, wallet/manual issuance workflows, and shared template lookup for covered messages.
-- **Tested in this worktree:** focused Phase E Go tests, `go vet ./...`, package-wide gofmt verification, and `git diff --check` passed on Windows. The full Go suite was attempted and failed only in restore tests because Windows denied hard links and the restore-interruption child process did not reach its injection point. See `migration/phase-e.md` for exact failures.
-- **Not verified here:** Python automated suite (no usable Python interpreter), full Go suite on Windows (restore tests fail because of hard-link permissions and interruption behavior), Linux restore/recovery, race detection, power-loss durability, performance, live Telegram, live 3x-UI interoperability, and actual VPS/HTTPS deployment.
-- **Planned or incomplete:** complete E5 message catalog and Admin interaction tests, Go Admin Web UI, Go Mini App parity, production migration/cutover, installer/update automation for Go, and automatic panel allocation.
+- **Implemented in Go prototype:** customer-initiated group-plan checkout, wallet/key provisioning, per-key renewal foundations, server groups and automatic capacity-aware allocation, cleanup detection/manual review, encrypted backup/restore, and Telegram operations. E+07 changes are not yet checkpointed.
+- **Recurring purchase removal:** new purchase mandates and purchase-policy settings are rejected/omitted. The scheduler is renewal-only. Historical purchase mandate/execution and financial rows are retained, made inert, and reconciled conservatively during migration/restore.
+- **Test status:** on the final revised source snapshot, focused regressions passed three times; Linux encrypted current/historical restore and recovery tests passed; the full Go suite, `go vet -p 1 ./...`, and `gofmt -d *.go` passed. Local `git diff --check` passed. Exact commands and archive fingerprints are recorded in `migration/phase-e-plus.md`. Earlier purchase-inclusive results are not used as evidence for this revised scope.
+- **Not verified for release:** independent source audit, Linux restore/recovery on the final revised tree, race detection, power-loss durability, performance, live Telegram, live 3x-UI interoperability, and actual VPS/HTTPS deployment.
+- **Planned or incomplete:** Go Admin Web UI parity, final customer Mini App UI, Go production installer/update and production cutover. Automatic key deletion and recurring automatic purchases are permanently out of scope.
 
 ## Supported installation and configuration
 
@@ -101,9 +102,9 @@ Before any release or migration, Linux verification remains mandatory for restor
 
 ## Development roadmap
 
-1. Complete Phase E+05 under the Owner-revised scope: expired-key detection, retention tracking, expiry reminders, manual review, renewal and capacity protection, and audit history. Automatic key deletion is permanently out of scope.
-2. Obtain explicit Owner approval before starting Phase E+06.
+1. Complete and checkpoint Phase E+07 under the revised scope: automatic renewal and customer financial protection; recurring automatic purchases remain removed.
+2. Obtain explicit Owner approval before starting Phase E+08.
 3. Complete the required Linux restore, race, power-loss, performance, and staging interoperability gates before production release.
-4. Keep later Admin Web UI, Mini App parity, and production installer/update work planned until their phases are approved and verified.
+4. Keep Admin Web UI parity, Mini App parity, and production installer/update work planned until their phases are approved and verified.
 
 This README describes the development repository, not a production release promise.

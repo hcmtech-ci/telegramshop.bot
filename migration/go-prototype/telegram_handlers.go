@@ -97,6 +97,28 @@ var goTemplateRequired = map[string][]string{
 	"admin_order_notice":             {"order_id", "customer_id", "panel", "inbound_id"},
 	"customer_order_plan_summary":    {"name", "quota", "days", "devices"},
 	"payment_account_details_prompt": {"account_name", "account_number", "instructions", "minimum"},
+	"automation_suspended":           {"reason"},
+
+	"automation_renewal_success":  {"renewal_id"},
+	"automation_renewal_failed":   {"reason"},
+	"automation_action_required":  {"reason"},
+	"automation_help":             {"renewal_command"},
+	"automation_customer_summary": {"kind", "plan", "group", "price", "frequency", "trigger", "data_policy", "time_policy", "spending_limit", "max_executions"},
+	"automation_customer_created": {"mandate_id", "state"},
+	"automation_customer_row":     {"kind", "plan_id", "price", "state", "next", "frequency", "trigger", "spending_limit", "max_executions", "terms"},
+	"automation_customer_list":    {"entries"},
+	"automation_customer_empty":   {"help"},
+	"automation_history_empty":    {},
+	"automation_history_header":   {"entries"},
+	"automation_history_row":      {"kind", "state", "amount", "order_id", "renewal_id", "time"},
+	"automation_frequency_days":   {"days"},
+	"automation_trigger_expiry":   {"value"},
+	"automation_trigger_quota":    {"value"},
+	"automation_trigger_either":   {"value"},
+
+	"automation_revoke_button":  {},
+	"automation_confirm_button": {},
+	"automation_terms_changed":  {},
 }
 
 func (b goTelegramBot) template(ctx context.Context, key, fallback string, values map[string]string) string {
@@ -461,6 +483,7 @@ func (b goTelegramBot) keyboard(ctx context.Context, id int64) *telegramMarkup {
 		{{b.template(ctx, "button_topup", "💳 ငွေဖြည့်ရန်", nil), "topup"}, {b.template(ctx, "button_my_keys", "🔑 My Keys", nil), "keys"}},
 		{{b.template(ctx, "button_order_history", "📜 မှတ်တမ်း", nil), "history"}, {b.template(ctx, "button_renew", "🔄 သက်တမ်းတိုး", nil), "renew"}},
 		{{b.template(ctx, "button_support", "💬 အကူအညီ", nil), "support"}},
+		{{b.template(ctx, "button_automation", "🤖 အလိုအလျောက်စီမံရန်", nil), "automation"}},
 	}
 	if actor, err := b.admin.telegramActor(ctx, id); err == nil && actor.allows("admin") {
 		rows = append(rows, []telegramButton{{b.template(ctx, "button_admin", "⚙️ Admin", nil), "admin"}})
@@ -518,6 +541,12 @@ func (b goTelegramBot) handleMessage(ctx context.Context, updateID int64, m tele
 		return b.showPayments(ctx, m.Chat.ID)
 	case "/renew":
 		return b.showRenewals(ctx, m.Chat.ID, m.From.ID)
+	case "/automation":
+		return b.showCustomerAutomation(ctx, m.Chat.ID, m.From.ID)
+	case "/automation_history":
+		return b.showCustomerAutomationHistory(ctx, m.Chat.ID, m.From.ID)
+	case "/automation_renew":
+		return b.beginAutomationRenewal(ctx, m.Chat.ID, m.From.ID, m.Text)
 	case "/admin":
 		return b.showAdmin(ctx, m.Chat.ID, m.From.ID)
 	case "/wallet_adjust":
@@ -1531,6 +1560,8 @@ func (b goTelegramBot) handleCallbackAction(ctx context.Context, updateID int64,
 		return b.showPayments(ctx, q.Message.Chat.ID)
 	case "renew":
 		return b.showRenewals(ctx, q.Message.Chat.ID, q.From.ID)
+	case "automation":
+		return b.showCustomerAutomation(ctx, q.Message.Chat.ID, q.From.ID)
 	case "admin":
 		return b.showAdmin(ctx, q.Message.Chat.ID, q.From.ID)
 	case "admin-orders":
@@ -1594,6 +1625,12 @@ func (b goTelegramBot) handleCallbackAction(ctx context.Context, updateID int64,
 		}
 		_ = b.clearFlow(ctx, q.From.ID)
 		return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "broadcast_started", "Broadcast ကို ပို့ရန်စီစဉ်ပြီးပါပြီ။ /broadcast_status ဖြင့် အခြေအနေကြည့်ပါ။", nil), nil)
+	}
+	if len(parts) == 2 && parts[0] == "ac" {
+		return b.confirmCustomerAutomation(ctx, q.Message.Chat.ID, q.From.ID, parts[1])
+	}
+	if len(parts) == 2 && parts[0] == "ar" {
+		return b.revokeCustomerAutomationTelegram(ctx, q.Message.Chat.ID, q.From.ID, parts[1])
 	}
 	if len(parts) == 2 && parts[0] == "broadcast-cancel" {
 		var flowName, raw string
@@ -2123,30 +2160,42 @@ func (b goTelegramBot) requestGroupPlanRenewal(ctx context.Context, chat, user i
 }
 
 type telegramTopupFlow struct {
-	AccountID  int64  `json:"account_id"`
-	Revision   string `json:"revision"`
-	Token      string `json:"token"`
-	Amount     int64  `json:"amount"`
-	CustomerID int64  `json:"customer_id,omitempty"`
-	PlanID     int64  `json:"plan_id,omitempty"`
-	IssueID    int64  `json:"issue_id,omitempty"`
-	PanelID    int64  `json:"panel_id,omitempty"`
-	InboundID  int64  `json:"inbound_id,omitempty"`
-	Days       int64  `json:"days,omitempty"`
-	Devices    int64  `json:"devices,omitempty"`
-	Price      int64  `json:"price_mmk,omitempty"`
-	Delta      int64  `json:"delta_mmk,omitempty"`
-	Name       string `json:"name,omitempty"`
-	Username   string `json:"username,omitempty"`
-	PlanName   string `json:"plan_name,omitempty"`
-	QuotaGB    string `json:"quota_gb,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	ChargeMode string `json:"charge_mode,omitempty"`
-	Audience   string `json:"audience,omitempty"`
-	MediaKind  string `json:"media_kind,omitempty"`
-	FileID     string `json:"file_id,omitempty"`
-	FileName   string `json:"file_name,omitempty"`
-	FileSize   int64  `json:"file_size,omitempty"`
+	AccountID               int64  `json:"account_id"`
+	Revision                string `json:"revision"`
+	Token                   string `json:"token"`
+	Amount                  int64  `json:"amount"`
+	CustomerID              int64  `json:"customer_id,omitempty"`
+	PlanID                  int64  `json:"plan_id,omitempty"`
+	IssueID                 int64  `json:"issue_id,omitempty"`
+	PanelID                 int64  `json:"panel_id,omitempty"`
+	InboundID               int64  `json:"inbound_id,omitempty"`
+	Days                    int64  `json:"days,omitempty"`
+	Devices                 int64  `json:"devices,omitempty"`
+	Price                   int64  `json:"price_mmk,omitempty"`
+	Delta                   int64  `json:"delta_mmk,omitempty"`
+	Name                    string `json:"name,omitempty"`
+	Username                string `json:"username,omitempty"`
+	PlanName                string `json:"plan_name,omitempty"`
+	QuotaGB                 string `json:"quota_gb,omitempty"`
+	Reason                  string `json:"reason,omitempty"`
+	ChargeMode              string `json:"charge_mode,omitempty"`
+	Audience                string `json:"audience,omitempty"`
+	MediaKind               string `json:"media_kind,omitempty"`
+	FileID                  string `json:"file_id,omitempty"`
+	FileName                string `json:"file_name,omitempty"`
+	FileSize                int64  `json:"file_size,omitempty"`
+	AutomationKind          string `json:"automation_kind,omitempty"`
+	AutomationKeyKind       string `json:"automation_key_kind,omitempty"`
+	AutomationKeyID         int64  `json:"automation_key_id,omitempty"`
+	AutomationGroupID       int64  `json:"automation_group_id,omitempty"`
+	AutomationGroupPlanID   int64  `json:"automation_group_plan_id,omitempty"`
+	AutomationTrigger       string `json:"automation_trigger,omitempty"`
+	AutomationTriggerValue  int64  `json:"automation_trigger_value,omitempty"`
+	AutomationFrequency     int64  `json:"automation_frequency_minutes,omitempty"`
+	AutomationDataPolicy    string `json:"automation_data_policy,omitempty"`
+	AutomationTimePolicy    string `json:"automation_time_policy,omitempty"`
+	AutomationMaxExecutions int64  `json:"automation_max_executions,omitempty"`
+	AutomationSpendingLimit int64  `json:"automation_spending_limit_mmk,omitempty"`
 }
 
 func (b goTelegramBot) saveFlow(ctx context.Context, user int64, flow string, payload telegramTopupFlow) error {

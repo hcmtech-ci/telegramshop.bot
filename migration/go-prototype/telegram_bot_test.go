@@ -573,6 +573,9 @@ func TestTelegramRenewalOffersRemainBoundToExistingKeyGroup(t *testing.T) {
 	if err := migrateGroupPlans(ctx, db); err != nil {
 		t.Fatal(err)
 	}
+	if err := migrateAutomation(ctx, db); err != nil {
+		t.Fatal(err)
+	}
 	admin, err := sql.Open("sqlite", sqliteURI(adminPath, "ro"))
 	if err != nil {
 		t.Fatal(err)

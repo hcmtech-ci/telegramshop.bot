@@ -42,14 +42,26 @@ func findRenewal(ctx context.Context, db schemaReader, id int64) (renewalOperati
 }
 
 func (s financeStore) processRenewal(ctx context.Context, token string, id int64, dataPolicy, timePolicy string, reconcile bool, remote renewalRemote, now time.Time) error {
+	return s.processRenewalInternal(ctx, token, id, dataPolicy, timePolicy, reconcile, remote, now, nil)
+}
+
+// processAutomatedRenewal is restricted to the scheduler after the customer's
+// mandate and the target key have been claimed and revalidated.
+func (s financeStore) processAutomatedRenewal(ctx context.Context, m automationClaim, id int64, remote renewalRemote, now time.Time) error {
+	return s.processRenewalInternal(ctx, "", id, m.DataPolicy, m.TimePolicy, false, remote, now, &m)
+}
+
+func (s financeStore) processRenewalInternal(ctx context.Context, token string, id int64, dataPolicy, timePolicy string, reconcile bool, remote renewalRemote, now time.Time, automation *automationClaim) error {
 	if id < 1 || remote == nil {
 		return errInvalid
 	}
-	if _, _, err := s.financialActor(ctx, token, "renewals", now); err != nil {
-		return err
-	}
-	if verified, err := s.security.recentVerification(ctx, token, now); err != nil || !verified {
-		return errInvalid
+	if automation == nil {
+		if _, _, err := s.financialActor(ctx, token, "renewals", now); err != nil {
+			return err
+		}
+		if verified, err := s.security.recentVerification(ctx, token, now); err != nil || !verified {
+			return errInvalid
+		}
 	}
 	op, err := findRenewal(ctx, s.shop, id)
 	if err != nil {
@@ -67,6 +79,9 @@ func (s financeStore) processRenewal(ctx context.Context, token string, id int64
 		if err != nil {
 			return err
 		}
+		if automation != nil && !automationRenewalTrigger(*automation, before.Snapshot, now) {
+			return errAutomationTriggerNotReached
+		}
 		if before.Identity == "" || len(before.Identity) > 256 {
 			return errInvalid
 		}
@@ -80,12 +95,37 @@ func (s financeStore) processRenewal(ctx context.Context, token string, id int64
 	var actor, telegram int64
 	err = financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
 		var err error
-		actor, telegram, err = s.financialActor(ctx, token, "renewals", now)
-		if err != nil {
-			return err
-		}
-		if verified, err := s.security.recentVerification(ctx, token, now); err != nil || !verified {
-			return errInvalid
+		if automation != nil {
+			actor, telegram = 0, 0
+			var state, kind string
+			var revision, price, group, plan int64
+			var enabled, renewalEnabled, claim int
+			if err := c.QueryRowContext(ctx, `SELECT state,kind,revision,approved_price_mmk,group_id,group_plan_id FROM go_automation_mandates WHERE id=? AND customer_id=?`, automation.MandateID, op.Customer).Scan(&state, &kind, &revision, &price, &group, &plan); err != nil {
+				return err
+			}
+			if state != "active" || kind != "renewal" || revision != automation.MandateRevision || price != op.Price {
+				return errConflict
+			}
+			if err := c.QueryRowContext(ctx, `SELECT enabled,renewal_enabled FROM go_automation_policy WHERE id=1`).Scan(&enabled, &renewalEnabled); err != nil || enabled != 1 || renewalEnabled != 1 {
+				return errConflict
+			}
+			if err := c.QueryRowContext(ctx, `SELECT count(*) FROM go_automation_executions WHERE id=? AND mandate_id=? AND renewal_id=? AND state='claimed'`, automation.ID, automation.MandateID, id).Scan(&claim); err != nil || claim != 1 {
+				return errConflict
+			}
+			if err := c.QueryRowContext(ctx, `SELECT count(*) FROM key_renewals WHERE id=? AND user_id=? AND automation_execution_id=? AND key_kind=? AND key_id=? AND group_plan_id=? AND server_group_id=?`, id, op.Customer, automation.ID, op.KeyKind, op.KeyID, plan, group).Scan(&claim); err != nil || claim != 1 {
+				return errConflict
+			}
+			if err := c.QueryRowContext(ctx, `SELECT count(*) FROM group_plans gp JOIN server_groups g ON g.id=gp.group_id WHERE gp.id=? AND gp.group_id=? AND gp.active=1 AND g.status='active' AND gp.price_mmk=? AND gp.quota_gb=? AND gp.validity_days=? AND gp.device_limit=? AND (SELECT max(revision) FROM group_plan_price_revisions WHERE group_plan_id=gp.id)=?`, plan, group, automation.Price, automation.Quota, automation.Days, automation.Devices, automation.PlanRevision).Scan(&claim); err != nil || claim != 1 {
+				return errConflict
+			}
+		} else {
+			actor, telegram, err = s.financialActor(ctx, token, "renewals", now)
+			if err != nil {
+				return err
+			}
+			if verified, err := s.security.recentVerification(ctx, token, now); err != nil || !verified {
+				return errInvalid
+			}
 		}
 		live, err := findRenewal(ctx, c, id)
 		if err != nil {

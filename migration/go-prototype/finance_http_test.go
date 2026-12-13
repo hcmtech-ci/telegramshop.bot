@@ -38,6 +38,9 @@ func TestFinanceRoutes(t *testing.T) {
 	if err := migrateGroupPlans(ctx, shop); err != nil {
 		t.Fatal(err)
 	}
+	if err := migrateAutomation(ctx, shop); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	const origin = "https://fixture.example.test"
 	const fakeBot = "mock-fixture-bot-token"

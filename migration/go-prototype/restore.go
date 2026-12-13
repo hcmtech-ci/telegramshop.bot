@@ -139,6 +139,11 @@ func restoreTransaction(ctx context.Context, live, key, token string, expected m
 	} else if err := advanceStagedPair(ctx, stage, archivePair, livePair); err != nil {
 		return err
 	}
+	if livePair["shop.sqlite3"].version >= 19 {
+		if err := prepareAutomationAfterRestore(ctx, stage, time.Now().UTC()); err != nil {
+			return fmt.Errorf("could not quarantine automation for fresh restore validation: %w", err)
+		}
+	}
 	if err := validatePair(ctx, live, stage); err != nil {
 		return err
 	}

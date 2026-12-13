@@ -343,7 +343,7 @@ func (w monitoringWorker) notificationRecipientActive(ctx context.Context, recip
  (NOT EXISTS(SELECT 1 FROM admin_security_policy WHERE id=1 AND require_admin_totp=1) OR EXISTS(SELECT 1 FROM account_factors f WHERE f.account_id=a.id)))))`, recipient, permission).Scan(&allowed)
 		return allowed == 1, err
 	}
-	if kind == "telegram_customer:free-key" || kind == "telegram_customer:account" || kind == "telegram_customer:reminder" {
+	if kind == "telegram_customer:free-key" || kind == "telegram_customer:account" || kind == "telegram_customer:reminder" || kind == "telegram_customer:automation" {
 		err := w.shop.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE id=?)", recipient).Scan(&allowed)
 		return allowed == 1, err
 	}

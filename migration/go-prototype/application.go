@@ -158,13 +158,14 @@ func applicationRouter(store securityStore, config appConfig, clock func() time.
 		mountPanels(mux, store, panels, cache, monitors, clock, config.origin)
 		mountServerGroups(mux, store, config.finance, clock, config.origin)
 		mountGroupPlans(mux, store, config.finance, clock, config.origin)
+		mountAutomationAdmin(mux, store, config.finance, clock, config.origin)
 		mountCapacity(mux, store, config.finance, finance.capacity, clock, config.origin)
 		if config.botToken != "" {
 			validator := config.targetValidator
 			if validator == nil {
 				validator, _ = provision.(targetValidator)
 			}
-			mountCustomerFinance(mux, finance, config.botToken, clock, panels, cache, validator)
+			mountCustomerFinance(mux, finance, config.botToken, clock, panels, cache, validator, config.miniAppURL)
 		}
 	}
 	return mux
@@ -224,6 +225,9 @@ func runApplication() error {
 				return err
 			}
 		}
+		if err := migrateAutomation(ctx, shop); err != nil {
+			return err
+		}
 		if err := recoverInterruptedProvisioning(ctx, shop, time.Now()); err != nil {
 			return err
 		}
@@ -256,6 +260,9 @@ func runApplication() error {
 				go bot.runFinancialOutbox(ctx)
 				go bot.runBroadcastWorker(ctx)
 				go bot.runReminderWorker(ctx)
+				automation := automationWorker{shop: config.finance, finance: financeStore{shop: config.finance, security: security, capacity: config.capacity},
+					provision: xuiProvision{config.panelStore, config.panelCache}, renewal: xuiRenewal{config.panelStore, config.panelCache}, botToken: config.botToken, now: time.Now}
+				go automation.run(ctx)
 				bot.run(ctx)
 			}
 		}

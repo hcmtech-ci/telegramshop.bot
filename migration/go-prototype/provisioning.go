@@ -259,6 +259,10 @@ func writeCheckoutOrder(ctx context.Context, c *sql.Conn, customer, plan, quoted
 }
 
 func (s financeStore) processProvision(ctx context.Context, token string, order, panel, inbound int64, reconcile bool, remote provisionRemote, now time.Time, telegramActor ...int64) error {
+	return s.processProvisionInternal(ctx, token, order, panel, inbound, reconcile, remote, now, telegramActor...)
+}
+
+func (s financeStore) processProvisionInternal(ctx context.Context, token string, order, panel, inbound int64, reconcile bool, remote provisionRemote, now time.Time, telegramActor ...int64) error {
 	if order < 1 || remote == nil || (!reconcile && (panel < 1 || inbound < 1)) {
 		return errInvalid
 	}
@@ -302,6 +306,7 @@ func (s financeStore) processProvision(ctx context.Context, token string, order,
 	}
 	var op provisionOperation
 	var actor, telegram int64
+
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	err := financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
 		var err error
@@ -629,6 +634,10 @@ func (s financeStore) checkoutGroupPreV18(ctx context.Context, customer, plan, m
 // quotedMMK is optional; when supplied it is only a stale-quote check and never
 // the source of the charged amount.
 func (s financeStore) checkoutGroupPlan(ctx context.Context, customer, groupPlan, group, quotedMMK int64, key string, now time.Time) (int64, error) {
+	return s.checkoutGroupPlanInternal(ctx, customer, groupPlan, group, quotedMMK, key, now)
+}
+
+func (s financeStore) checkoutGroupPlanInternal(ctx context.Context, customer, groupPlan, group, quotedMMK int64, key string, now time.Time) (int64, error) {
 	if customer < 1 || groupPlan < 1 || group < 1 || quotedMMK < 1 || strings.TrimSpace(key) != key || len(key) < 1 || len(key) > 128 {
 		return 0, errInvalid
 	}

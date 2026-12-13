@@ -273,6 +273,9 @@ func groupPlanCreateHandler(shop *sql.DB, security securityStore, clock func() t
 			if err != nil {
 				return err
 			}
+			if err := recordGroupPlanPriceRevision(ctx, c, created, stamp); err != nil {
+				return err
+			}
 			return groupPlanAudit(ctx, c, actor, username, group, created, "created", input, stamp)
 		})
 		if err != nil {
@@ -324,6 +327,9 @@ func groupPlanUpdateHandler(shop *sql.DB, security securityStore, clock func() t
 			stamp := now.UTC().Format(time.RFC3339Nano)
 			if _, err := c.ExecContext(ctx, `UPDATE group_plans SET code=?,name=?,quota_gb=?,validity_days=?,price_mmk=?,device_limit=?,active=?,updated_at=? WHERE id=? AND group_id=?`,
 				input.Code, input.Name, input.QuotaGB, input.ValidityDays, input.PriceMMK, input.DeviceLimit, input.Active, stamp, plan, group); err != nil {
+				return err
+			}
+			if err := recordGroupPlanPriceRevision(ctx, c, plan, stamp); err != nil {
 				return err
 			}
 			return groupPlanAudit(ctx, c, actor, username, group, plan, "updated", map[string]any{"old": old, "new": input}, stamp)

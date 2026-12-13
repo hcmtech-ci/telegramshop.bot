@@ -91,7 +91,7 @@ type customerEligibleTarget struct {
 	Protocol    string `json:"protocol"`
 }
 
-func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken string, clock func() time.Time, panels panelStore, cache *panelReadCache, validator targetValidator) {
+func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken string, clock func() time.Time, panels panelStore, cache *panelReadCache, validator targetValidator, miniAppURL ...string) {
 	register := func(pattern string, handler func(http.ResponseWriter, *http.Request, int64)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -436,6 +436,13 @@ func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken strin
 		}
 		customerJSON(w, result)
 	})
+	publicMiniURL := ""
+	if len(miniAppURL) > 0 && miniAppURL[0] != "" {
+		if parsed, err := url.Parse(miniAppURL[0]); err == nil && parsed.Scheme == "https" && parsed.Host != "" {
+			publicMiniURL = parsed.Scheme + "://" + parsed.Host
+		}
+	}
+	mountAutomationCustomer(mux, store.shop, botToken, clock, publicMiniURL)
 }
 
 func customerJSON(w http.ResponseWriter, payload any) {

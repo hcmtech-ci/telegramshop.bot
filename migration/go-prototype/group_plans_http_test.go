@@ -20,6 +20,9 @@ func TestGroupPlansAPIRequiresPlanPermissionCSRFAndAudits(t *testing.T) {
 	if err := migrateGroupPlans(context.Background(), shop); err != nil {
 		t.Fatal(err)
 	}
+	if err := migrateAutomation(context.Background(), shop); err != nil {
+		t.Fatal(err)
+	}
 	admin, err := sql.Open("sqlite", sqliteURI(adminPath, "rw")+"&_txlock=immediate&_pragma=foreign_keys(1)")
 	if err != nil {
 		t.Fatal(err)

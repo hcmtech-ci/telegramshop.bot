@@ -26,10 +26,19 @@ func (a xuiRenewal) read(ctx context.Context, op renewalOperation) (*xuiClient, 
 		return nil, nil, bad, errPanelProtocol
 	}
 	var encoded string
-	err := a.panels.db.QueryRowContext(ctx, `SELECT o.client_info FROM key_renewals r JOIN orders o ON r.key_kind='o' AND o.id=r.key_id
+	var err error
+	if op.ID > 0 {
+		err = a.panels.db.QueryRowContext(ctx, `SELECT o.client_info FROM key_renewals r JOIN orders o ON r.key_kind='o' AND o.id=r.key_id
 	WHERE r.id=? AND r.user_id=? AND o.user_id=? AND o.panel_id=? AND o.inbound_id=? AND o.status='completed' AND o.deleted_at IS NULL
 	UNION ALL SELECT f.client_info FROM key_renewals r JOIN free_keys f ON r.key_kind='f' AND f.id=r.key_id
 	WHERE r.id=? AND r.user_id=? AND f.user_id=? AND f.panel_id=? AND f.inbound_id=? AND f.deleted_at IS NULL`, op.ID, op.Customer, op.Customer, op.Panel, op.Inbound, op.ID, op.Customer, op.Customer, op.Panel, op.Inbound).Scan(&encoded)
+	} else if op.KeyKind == "o" {
+		err = a.panels.db.QueryRowContext(ctx, `SELECT client_info FROM orders WHERE id=? AND user_id=? AND panel_id=? AND inbound_id=? AND status='completed' AND deleted_at IS NULL`, op.KeyID, op.Customer, op.Panel, op.Inbound).Scan(&encoded)
+	} else if op.KeyKind == "f" {
+		err = a.panels.db.QueryRowContext(ctx, `SELECT client_info FROM free_keys WHERE id=? AND user_id=? AND panel_id=? AND inbound_id=? AND deleted_at IS NULL`, op.KeyID, op.Customer, op.Panel, op.Inbound).Scan(&encoded)
+	} else {
+		return nil, nil, bad, errPanelProtocol
+	}
 	var saved issuedClient
 	if err != nil || json.Unmarshal([]byte(encoded), &saved) != nil || saved.Email != op.Email || saved.ID == "" || saved.SubID == "" {
 		return nil, nil, bad, errPanelProtocol

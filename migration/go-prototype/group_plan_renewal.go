@@ -33,8 +33,11 @@ func customerKeyGroupID(ctx context.Context, db schemaReader, user int64, kind s
 // requestGroupPlanRenewalRecord is shared by Telegram and the Mini App. It
 // snapshots the selected offer while holding the same transaction that checks
 // key ownership, key group, pending renewal interlocks, and the displayed price.
-func requestGroupPlanRenewalRecord(ctx context.Context, shop *sql.DB, user int64, kind string, keyID, groupPlanID, quotedMMK int64, now time.Time) (int64, bool, error) {
+func requestGroupPlanRenewalRecord(ctx context.Context, shop *sql.DB, user int64, kind string, keyID, groupPlanID, quotedMMK int64, now time.Time, automation ...automationClaim) (int64, bool, error) {
 	if (kind != "order" && kind != "free") || user < 1 || keyID < 1 || groupPlanID < 1 || quotedMMK < 1 {
+		return 0, false, errInvalid
+	}
+	if len(automation) > 1 || (len(automation) == 1 && (automation[0].Kind != "renewal" || automation[0].Customer != user || automation[0].KeyID != keyID || automation[0].GroupPlanID != groupPlanID || automation[0].Price != quotedMMK)) {
 		return 0, false, errInvalid
 	}
 	var renewalID int64
@@ -65,14 +68,34 @@ func requestGroupPlanRenewalRecord(ctx context.Context, shop *sql.DB, user int64
 			return errInvalid
 		}
 		var name, quota string
-		var days, price, offerGroup int64
+		var days, price, offerGroup, planRevision int64
 		var source sql.NullInt64
-		if err := c.QueryRowContext(ctx, `SELECT group_id,name,quota_gb,validity_days,price_mmk,source_plan_id FROM group_plans WHERE id=? AND active=1`, groupPlanID).
-			Scan(&offerGroup, &name, &quota, &days, &price, &source); err != nil || offerGroup != group {
+		if err := c.QueryRowContext(ctx, `SELECT group_id,name,quota_gb,validity_days,price_mmk,source_plan_id,(SELECT max(revision) FROM group_plan_price_revisions WHERE group_plan_id=group_plans.id) FROM group_plans WHERE id=? AND active=1`, groupPlanID).
+			Scan(&offerGroup, &name, &quota, &days, &price, &source, &planRevision); err != nil || offerGroup != group {
 			return errConflict
 		}
 		if price != quotedMMK {
 			return errConflict
+		}
+		var automationID any
+		if len(automation) == 1 {
+			m := automation[0]
+			var state, mandateKind string
+			var approvedPrice, approvedRevision, approvedGroup, approvedPlan int64
+			var globalEnabled, renewalEnabled, claimCount int
+			if err := c.QueryRowContext(ctx, `SELECT state,kind,approved_price_mmk,plan_revision,group_id,group_plan_id FROM go_automation_mandates WHERE id=? AND customer_id=? AND revision=?`, m.MandateID, user, m.MandateRevision).Scan(&state, &mandateKind, &approvedPrice, &approvedRevision, &approvedGroup, &approvedPlan); err != nil {
+				return err
+			}
+			if state != "active" || mandateKind != "renewal" || approvedPrice != price || approvedRevision != planRevision || approvedGroup != group || approvedPlan != groupPlanID {
+				return errConflict
+			}
+			if err := c.QueryRowContext(ctx, `SELECT enabled,renewal_enabled FROM go_automation_policy WHERE id=1`).Scan(&globalEnabled, &renewalEnabled); err != nil || globalEnabled != 1 || renewalEnabled != 1 {
+				return errConflict
+			}
+			if err := c.QueryRowContext(ctx, `SELECT count(*) FROM go_automation_executions WHERE id=? AND mandate_id=? AND state='claimed'`, m.ID, m.MandateID).Scan(&claimCount); err != nil || claimCount != 1 {
+				return errConflict
+			}
+			automationID = m.ID
 		}
 		bytes, err := quotaFromGB(quota)
 		if err != nil || bytes <= 0 || days <= 0 {
@@ -80,11 +103,12 @@ func requestGroupPlanRenewalRecord(ctx context.Context, shop *sql.DB, user int64
 		}
 		keyKind := map[string]string{"order": "o", "free": "f"}[kind]
 		var existingID, existingOffer, existingPrice, existingBytes, existingDays int64
-		err = c.QueryRowContext(ctx, `SELECT id,coalesce(group_plan_id,0),price_mmk,purchased_bytes,duration_days FROM key_renewals
+		var existingAutomation string
+		err = c.QueryRowContext(ctx, `SELECT id,coalesce(group_plan_id,0),price_mmk,purchased_bytes,duration_days,coalesce(automation_execution_id,'') FROM key_renewals
 			WHERE status IN ('pending','reserved','recovery') AND ((key_kind=? AND key_id=?) OR (panel_id=? AND client_email=? COLLATE NOCASE))`, keyKind, keyID, panel, email).
-			Scan(&existingID, &existingOffer, &existingPrice, &existingBytes, &existingDays)
+			Scan(&existingID, &existingOffer, &existingPrice, &existingBytes, &existingDays, &existingAutomation)
 		if err == nil {
-			if existingOffer != groupPlanID || existingPrice != price || existingBytes != bytes || existingDays != days {
+			if existingOffer != groupPlanID || existingPrice != price || existingBytes != bytes || existingDays != days || (len(automation) == 1 && existingAutomation != automation[0].ID) || (len(automation) == 0 && existingAutomation != "") {
 				return errConflict
 			}
 			renewalID = existingID
@@ -101,14 +125,19 @@ func requestGroupPlanRenewalRecord(ctx context.Context, shop *sql.DB, user int64
 		if source.Valid {
 			sourceID = source.Int64
 		}
-		result, err := c.ExecContext(ctx, `INSERT INTO key_renewals(key_kind,key_id,user_id,panel_id,inbound_id,client_email,plan_id,plan_name,purchased_bytes,duration_days,price_mmk,status,created_at,server_group_id,group_plan_id)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)`, keyKind, keyID, user, panel, inbound, email, sourceID, name, bytes, days, price, stamp, group, groupPlanID)
+		result, err := c.ExecContext(ctx, `INSERT INTO key_renewals(key_kind,key_id,user_id,panel_id,inbound_id,client_email,plan_id,plan_name,purchased_bytes,duration_days,price_mmk,status,created_at,server_group_id,group_plan_id,automation_execution_id)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?)`, keyKind, keyID, user, panel, inbound, email, sourceID, name, bytes, days, price, stamp, group, groupPlanID, automationID)
 		if err != nil {
 			return err
 		}
 		renewalID, err = result.LastInsertId()
 		if err != nil {
 			return err
+		}
+		if len(automation) == 1 {
+			if _, err := c.ExecContext(ctx, `UPDATE go_automation_executions SET renewal_id=? WHERE id=? AND mandate_id=? AND state='claimed'`, renewalID, automation[0].ID, automation[0].MandateID); err != nil {
+				return err
+			}
 		}
 		created = true
 		_, err = c.ExecContext(ctx, "INSERT INTO key_renewal_events(renewal_id,action,created_at) VALUES(?,'requested',?)", renewalID, stamp)

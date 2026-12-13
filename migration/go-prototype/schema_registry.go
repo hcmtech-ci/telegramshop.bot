@@ -20,6 +20,7 @@ const telegramOperationsShopSchema = "4f3994529b3c7de748a9b8856cb65dbd78099f789d
 const serverGroupsShopSchema = "dfbdd820abf70cf9bc37ee8515b985a16e2daa54aa0ccbab5b5e333644a050be"
 const cleanupReviewShopSchema = "260c2b0e28973f06f181ad1ab11c2fb4dcc262bced4ace370b353cf5cb33fd3a"
 const groupPlansShopSchema = "9a69a6283cea0f1eabe35170df238b1bb302db6a4bbce17a20f284d7ac34798b"
+const automationShopSchema = "b71f21bab8df63732672e14096e438fed5c331277698b5440e71c696c83c0bd1"
 const keyRetentionShopSchema = "1103f66aa95a35d88016f6a2ac5c0a26eeb6b785981631f048d16072b5a15ea0"
 const capacityAlertsShopSchema = "d0ecb57d161c13d35058da1e88d5b48fc3e39d661dab82a829662bf7eabdeaeb"
 const allocationControlsShopSchema = "24027020faafb386dbfa90dc4aff06e8d5e06cbff62f54257b347dd3718017b2"
@@ -32,7 +33,7 @@ type schemaVersion struct {
 }
 
 var supportedSchemas = map[string][]string{
-	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema, telegramShopSchema, freeKeyShopSchema, telegramOperationsShopSchema, serverGroupsShopSchema, capacityShopSchema, allocationShopSchema, allocationControlsShopSchema, capacityAlertsShopSchema, keyRetentionShopSchema, cleanupReviewShopSchema, groupPlansShopSchema},
+	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema, telegramShopSchema, freeKeyShopSchema, telegramOperationsShopSchema, serverGroupsShopSchema, capacityShopSchema, allocationShopSchema, allocationControlsShopSchema, capacityAlertsShopSchema, keyRetentionShopSchema, cleanupReviewShopSchema, groupPlansShopSchema, automationShopSchema, automationShopSchema},
 	"admin.sqlite3": {pythonAdminSchema, pythonAdminSchema},
 }
 
@@ -134,7 +135,11 @@ func advanceStagedPair(ctx context.Context, stage string, from, target map[strin
 		if err != nil {
 			return err
 		}
-		if target[name].version == 18 {
+		if target[name].version == 20 {
+			err = migrateAutomation(ctx, db)
+		} else if target[name].version == 19 {
+			err = migrateAutomation(ctx, db)
+		} else if target[name].version == 18 {
 			err = migrateGroupPlans(ctx, db)
 		} else if target[name].version == 17 {
 			err = migrateCleanupReview(ctx, db)
