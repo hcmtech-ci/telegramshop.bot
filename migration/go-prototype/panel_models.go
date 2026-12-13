@@ -22,11 +22,15 @@ type panelClient struct {
 	Expired           *bool  `json:"expired"`
 	Exhausted         *bool  `json:"exhausted"`
 	Online            string `json:"online"`
+	SubscriptionID    string `json:"-"`
+	UploadBytes       *int64 `json:"-"`
+	DownloadBytes     *int64 `json:"-"`
 }
 
 type panelConfigClient struct {
 	ID     string `json:"id"`
 	Email  string `json:"email"`
+	SubID  string `json:"subId"`
 	Enable *bool  `json:"enable"`
 	Quota  *int64 `json:"totalGB"`
 	Expiry *int64 `json:"expiryTime"`
@@ -83,14 +87,14 @@ func normalizePanelInbounds(data json.RawMessage, now time.Time) ([]panelInbound
 }
 
 func normalizePanelClients(id int64, config []panelConfigClient, stats []panelStats, now time.Time) []panelClient {
-	usage := make(map[string]*int64, len(stats))
+	usage := make(map[string]*panelStats, len(stats))
 	for _, entry := range stats {
 		name := strings.ToLower(entry.Email)
 		if _, exists := usage[name]; exists {
 			usage[name] = nil
 			continue
 		}
-		usage[name] = trafficSum(entry.Up, entry.Down)
+		usage[name] = &entry
 	}
 	counts := make(map[string]int, len(config))
 	for _, entry := range config {
@@ -99,9 +103,12 @@ func normalizePanelClients(id int64, config []panelConfigClient, stats []panelSt
 	clients := make([]panelClient, 0, len(config))
 	for _, entry := range config {
 		name := strings.ToLower(entry.Email)
-		item := panelClient{ID: entry.ID, InboundID: id, Name: entry.Email, Enabled: entry.Enable, Online: "unavailable"}
+		item := panelClient{ID: entry.ID, InboundID: id, Name: entry.Email, Enabled: entry.Enable, Online: "unavailable", SubscriptionID: entry.SubID}
 		if entry.Email != "" && counts[name] == 1 {
-			item.UsedBytes = usage[name]
+			if stats := usage[name]; stats != nil {
+				item.UploadBytes, item.DownloadBytes = stats.Up, stats.Down
+				item.UsedBytes = trafficSum(stats.Up, stats.Down)
+			}
 		}
 		if entry.Quota != nil && *entry.Quota >= 0 {
 			item.QuotaBytes = entry.Quota

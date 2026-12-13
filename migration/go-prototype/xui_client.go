@@ -19,10 +19,11 @@ import (
 )
 
 var (
-	errPanelAuth      = errors.New("panel authentication failed or expired")
-	errPanelProtocol  = errors.New("unsupported panel response or API capability")
-	errPanelTransport = errors.New("panel connection failed")
-	errPanelUnknown   = errors.New("remote outcome unknown; check current panel state before another action")
+	errPanelAuth        = errors.New("panel authentication failed or expired")
+	errPanelProtocol    = errors.New("unsupported panel response or API capability")
+	errPanelTransport   = errors.New("panel connection failed")
+	errPanelRateLimited = errors.New("panel API rate limited")
+	errPanelUnknown     = errors.New("remote outcome unknown; check current panel state before another action")
 )
 
 const maxPanelResponse = 4 << 20
@@ -280,6 +281,9 @@ func (c *xuiClient) inboundsSnapshot(ctx context.Context) ([]panelInbound, time.
 	}
 	if status == 401 || status == 403 {
 		return nil, time.Time{}, errPanelAuth
+	}
+	if status == http.StatusTooManyRequests {
+		return nil, time.Time{}, errPanelRateLimited
 	}
 	if status != 200 || !result.Success {
 		return nil, time.Time{}, errPanelProtocol

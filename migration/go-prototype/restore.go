@@ -144,6 +144,11 @@ func restoreTransaction(ctx context.Context, live, key, token string, expected m
 			return fmt.Errorf("could not quarantine automation for fresh restore validation: %w", err)
 		}
 	}
+	if livePair["shop.sqlite3"].version >= 21 {
+		if err := preparePanelSyncAfterRestore(ctx, stage, time.Now().UTC()); err != nil {
+			return fmt.Errorf("could not invalidate restored panel synchronization evidence: %w", err)
+		}
+	}
 	if err := validatePair(ctx, live, stage); err != nil {
 		return err
 	}

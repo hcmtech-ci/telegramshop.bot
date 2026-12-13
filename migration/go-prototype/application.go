@@ -34,6 +34,7 @@ type appConfig struct {
 	monitors                               *monitorReads
 	targetValidator                        targetValidator
 	capacity                               *capacityService
+	syncer                                 *panelSyncService
 }
 
 func readAppConfig(get func(string) string) (appConfig, error) {
@@ -159,7 +160,10 @@ func applicationRouter(store securityStore, config appConfig, clock func() time.
 		mountServerGroups(mux, store, config.finance, clock, config.origin)
 		mountGroupPlans(mux, store, config.finance, clock, config.origin)
 		mountAutomationAdmin(mux, store, config.finance, clock, config.origin)
-		mountCapacity(mux, store, config.finance, finance.capacity, clock, config.origin)
+		if config.syncer == nil {
+			config.syncer = &panelSyncService{shop: config.finance, panels: panels, cache: cache, capacity: finance.capacity, now: clock}
+		}
+		mountCapacity(mux, store, config.finance, finance.capacity, clock, config.origin, config.syncer)
 		if config.botToken != "" {
 			validator := config.targetValidator
 			if validator == nil {
@@ -225,7 +229,10 @@ func runApplication() error {
 				return err
 			}
 		}
-		if err := migrateAutomation(ctx, shop); err != nil {
+		if err := migratePanelSync(ctx, shop); err != nil {
+			return err
+		}
+		if err := recoverInterruptedPanelSync(ctx, shop, time.Now().UTC()); err != nil {
 			return err
 		}
 		if err := recoverInterruptedProvisioning(ctx, shop, time.Now()); err != nil {
@@ -242,6 +249,7 @@ func runApplication() error {
 		config.panelStore = panelStore{db: shop, key: config.key, private: config.panelPrivate, connect: connect}
 		config.panelCache = &panelReadCache{clients: map[int64]cachedPanelClient{}}
 		config.capacity = &capacityService{shop: shop, panels: config.panelStore, cache: config.panelCache, now: time.Now}
+		config.syncer = &panelSyncService{shop: shop, panels: config.panelStore, cache: config.panelCache, capacity: config.capacity, now: time.Now}
 		config.monitors = &monitorReads{cache: map[int64]cachedMonitor{}, slots: make(chan struct{}, 2)}
 	}
 	if config.financeEnabled {
@@ -251,6 +259,9 @@ func runApplication() error {
 		background := func(ctx context.Context) {
 			go worker.run(ctx)
 			go worker.pollCapacityAlerts(ctx, config.capacity)
+			if config.syncer != nil {
+				go config.syncer.run(ctx)
+			}
 			if config.telegramEnabled {
 				bot := newGoTelegramBot(config.finance, security, config.panelStore, config.panelCache, config.botToken)
 				bot.capacity = config.capacity

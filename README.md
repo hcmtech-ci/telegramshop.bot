@@ -43,15 +43,15 @@ The Python application is the current supported product baseline. Its source inc
 
 The Go backend and Telegram Bot are an opt-in migration prototype in `migration/go-prototype`. Phase E adds Go Telegram functionality over the compatible SQLite schema. It is not yet feature parity and must not be run concurrently with the Python polling bot using the same token. The Admin Web UI, complete Mini App parity, automatic panel allocation, production installer/update system for Go, and a production cutover are not implemented as Go migration deliverables.
 
-**Current migration phase:** Phase E+07, **Automatic Renewal & Customer Financial Protection**, has passed local acceptance under the revised Owner-approved scope on `redesign/go-core-v2` (schema v20). Recurring automatic purchases have been permanently removed. This phase covers customer-consented, per-key automatic renewal only. The Go implementation remains a development prototype and is not approved for production cutover.
+**Current migration phase:** Phase E+08, **Safe Automatic Panel Synchronization**, has a local acceptance checkpoint on `redesign/go-core-v2` (schema v21). It adds opt-in, read-only observations, durable sync history/conflicts, and protected Admin APIs. The panel API version remains unavailable where the adapter cannot verify it. E+08 is not approved for production cutover. E+07 is the previous completed phase under its Owner-approved revised scope.
 
 ### Status labels
 
 - **Implemented in Python source:** current bot, Admin Web App, Mini App endpoints, SQLite business/security stores, XUI adapter, monitoring and backup workflows.
-- **Implemented in Go prototype:** customer-initiated group-plan checkout, wallet/key provisioning, per-key renewal foundations, server groups and automatic capacity-aware allocation, cleanup detection/manual review, encrypted backup/restore, and Telegram operations. E+07 changes are not yet checkpointed.
+- **Implemented in Go prototype:** customer-initiated group-plan checkout, wallet/key provisioning, per-key renewal foundations, server groups and automatic capacity-aware allocation, cleanup detection/manual review, encrypted backup/restore, and Telegram operations. E+08 adds opt-in panel synchronization, stale-safe capacity summaries, conflict detection, retry/restart handling, and protected APIs; local Linux acceptance is checkpointed, while production verification remains pending.
 - **Recurring purchase removal:** new purchase mandates and purchase-policy settings are rejected/omitted. The scheduler is renewal-only. Historical purchase mandate/execution and financial rows are retained, made inert, and reconciled conservatively during migration/restore.
-- **Test status:** on the final revised source snapshot, focused regressions passed three times; Linux encrypted current/historical restore and recovery tests passed; the full Go suite, `go vet -p 1 ./...`, and `gofmt -d *.go` passed. Local `git diff --check` passed. Exact commands and archive fingerprints are recorded in `migration/phase-e-plus.md`. Earlier purchase-inclusive results are not used as evidence for this revised scope.
-- **Not verified for release:** independent source audit, Linux restore/recovery on the final revised tree, race detection, power-loss durability, performance, live Telegram, live 3x-UI interoperability, and actual VPS/HTTPS deployment.
+- **Test status:** E+07's revised-scope regressions, encrypted restores, full Go suite, vet, and formatting passed on its final Linux source snapshot. Current E+08 source passed focused `TestPanelSync` regressions three times, encrypted historical/current restore and recovery tests, the full Go suite, `go vet -p 1 ./...`, and `gofmt` checks on the approved temporary Linux VPS. A mocked sync test used 3 requests for one panel with one inbound and no per-client polling; its test process peak RSS was about 213 MiB (not a production runtime benchmark). Local staged/unstaged diff checks pass. See `migration/phase-e-plus.md` for exact command evidence and archive fingerprints.
+- **Not verified for release:** independent source audit, race detection, power-loss durability, production performance benchmarks, live Telegram, live 3x-UI interoperability, and actual VPS/HTTPS deployment. E+08 synchronization reads are not authoritative proof of remote deletion. Independent direct writes to 3x-UI can race HCM observations and capacity decisions.
 - **Planned or incomplete:** Go Admin Web UI parity, final customer Mini App UI, Go production installer/update and production cutover. Automatic key deletion and recurring automatic purchases are permanently out of scope.
 
 ## Supported installation and configuration
@@ -102,9 +102,9 @@ Before any release or migration, Linux verification remains mandatory for restor
 
 ## Development roadmap
 
-1. Complete and checkpoint Phase E+07 under the revised scope: automatic renewal and customer financial protection; recurring automatic purchases remain removed.
-2. Obtain explicit Owner approval before starting Phase E+08.
-3. Complete the required Linux restore, race, power-loss, performance, and staging interoperability gates before production release.
+1. Phase E+08 is locally checkpointed; see [`migration/phase-e-plus.md`](migration/phase-e-plus.md) and the [Phase F API contract](migration/phase-e08-api-contract.md).
+2. Obtain explicit Owner approval before starting Phase E+09.
+3. Complete independent audit, Linux restore, race, power-loss, performance, and staging interoperability gates before production release.
 4. Keep Admin Web UI parity, Mini App parity, and production installer/update work planned until their phases are approved and verified.
 
 This README describes the development repository, not a production release promise.

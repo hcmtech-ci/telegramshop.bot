@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func mountCapacity(mux *http.ServeMux, security securityStore, shop *sql.DB, capacity *capacityService, clock func() time.Time, origin string) {
+func mountCapacity(mux *http.ServeMux, security securityStore, shop *sql.DB, capacity *capacityService, clock func() time.Time, origin string, syncers ...*panelSyncService) {
 	register := func(pattern string, handler http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -156,6 +156,11 @@ func mountCapacity(mux *http.ServeMux, security securityStore, shop *sql.DB, cap
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	syncer := &panelSyncService{shop: shop, panels: capacity.panels, cache: capacity.cache, capacity: capacity, now: clock}
+	if len(syncers) > 0 && syncers[0] != nil {
+		syncer = syncers[0]
+	}
+	mountPanelSync(register, shop, security, syncer, clock)
 }
 
 func validCapacityLimit(value int) bool { return value >= 0 && value <= 1000000 }
