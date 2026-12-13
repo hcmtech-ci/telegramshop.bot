@@ -903,6 +903,29 @@ func (b goTelegramBot) confirmManualIssue(ctx context.Context, chat, adminID, is
 }
 
 func (b goTelegramBot) showPlans(ctx context.Context, chat int64) error {
+	if b.capacity != nil {
+		rows, err := b.shop.QueryContext(ctx, `SELECT id,display_name FROM server_groups WHERE status='active' ORDER BY priority,stable_id`)
+		if err != nil {
+			return errors.New("server group catalog unavailable")
+		}
+		defer rows.Close()
+		buttons := [][]telegramButton{}
+		for rows.Next() {
+			var id int64
+			var name string
+			if err := rows.Scan(&id, &name); err != nil {
+				return err
+			}
+			buttons = append(buttons, []telegramButton{{trimButton(name), fmt.Sprintf("shop-group:%d", id)}})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(buttons) == 0 {
+			return b.api.sendText(ctx, chat, b.template(ctx, "customer_groups_empty", "လက်ရှိ ရွေးချယ်နိုင်သော Server Group မရှိပါ။", nil), nil)
+		}
+		return b.api.sendText(ctx, chat, b.template(ctx, "customer_group_prompt", "Server Group ကို ရွေးပါ။", nil), &telegramMarkup{Inline: buttons})
+	}
 	rows, err := b.shop.QueryContext(ctx, `SELECT id,name,quota_gb,validity_days,price_mmk,device_limit FROM shop_plans WHERE active=1 ORDER BY id LIMIT 20`)
 	if err != nil {
 		return errors.New("plan catalog unavailable")
@@ -936,6 +959,41 @@ func (b goTelegramBot) showPlans(ctx context.Context, chat int64) error {
 		return b.api.sendText(ctx, chat, b.template(ctx, "customer_plans_empty", "လက်ရှိတွင် အသုံးပြုနိုင်သော Plan မရှိပါ။", nil), nil)
 	}
 	return b.api.sendText(ctx, chat, b.template(ctx, "plans_list", "ရရှိနိုင်သော Plan များ\n\n{plans}", map[string]string{"plans": strings.Join(lines, "\n\n")}), markup)
+}
+
+func (b goTelegramBot) showGroupPlans(ctx context.Context, chat, group int64) error {
+	rows, err := b.shop.QueryContext(ctx, `SELECT gp.id,gp.name,gp.quota_gb,gp.validity_days,gp.price_mmk,gp.device_limit
+		FROM group_plans gp JOIN server_groups g ON g.id=gp.group_id
+		WHERE gp.group_id=? AND gp.active=1 AND g.status='active' ORDER BY gp.code,gp.id LIMIT 50`, group)
+	if err != nil {
+		return errors.New("group plan catalog unavailable")
+	}
+	defer rows.Close()
+	type planRow struct {
+		id, days, price, devices int64
+		name, quota              string
+	}
+	plans := []planRow{}
+	for rows.Next() {
+		var item planRow
+		if err := rows.Scan(&item.id, &item.name, &item.quota, &item.days, &item.price, &item.devices); err != nil {
+			return err
+		}
+		plans = append(plans, item)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	buttons, lines := [][]telegramButton{}, []string{}
+	for _, item := range plans {
+		values := map[string]string{"name": item.name, "quota": item.quota, "days": strconv.FormatInt(item.days, 10), "amount": moneyText(item.price), "devices": strconv.FormatInt(item.devices, 10)}
+		lines = append(lines, b.template(ctx, "customer_plan_row", "{name} · {quota} GB · {days} ရက် · {amount} MMK · စက် {devices} လုံး", values))
+		buttons = append(buttons, []telegramButton{{b.template(ctx, "button_select", "ရွေးရန် · {name}", map[string]string{"name": trimButton(item.name)}), fmt.Sprintf("group-plan:%d:%d", group, item.id)}})
+	}
+	if len(buttons) == 0 {
+		return b.api.sendText(ctx, chat, b.template(ctx, "customer_plans_empty", "လက်ရှိတွင် အသုံးပြုနိုင်သော Plan မရှိပါ။", nil), nil)
+	}
+	return b.api.sendText(ctx, chat, b.template(ctx, "plans_list", "ရရှိနိုင်သော Plan များ\n\n{plans}", map[string]string{"plans": strings.Join(lines, "\n\n")}), &telegramMarkup{Inline: buttons})
 }
 func (b goTelegramBot) showBalance(ctx context.Context, chat, user int64) error {
 	var amount int64
@@ -1786,6 +1844,39 @@ func (b goTelegramBot) handleCallbackAction(ctx context.Context, updateID int64,
 		label := b.template(ctx, "button_customer_continue", "ဆက်လုပ်ရန်", nil)
 		return b.api.sendText(ctx, q.Message.Chat.ID, text, &telegramMarkup{Inline: [][]telegramButton{{{label, fmt.Sprintf("confirm:%d", id)}}}})
 	}
+	if len(parts) == 2 && parts[0] == "shop-group" {
+		group, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || group < 1 || b.capacity == nil {
+			return errInvalid
+		}
+		return b.showGroupPlans(ctx, q.Message.Chat.ID, group)
+	}
+	if len(parts) == 3 && parts[0] == "group-plan" {
+		group, groupErr := strconv.ParseInt(parts[1], 10, 64)
+		plan, planErr := strconv.ParseInt(parts[2], 10, 64)
+		if groupErr != nil || planErr != nil || group < 1 || plan < 1 || b.capacity == nil {
+			return errInvalid
+		}
+		var name, quota string
+		var days, price, devices int64
+		err := b.shop.QueryRowContext(ctx, `SELECT gp.name,gp.quota_gb,gp.validity_days,gp.price_mmk,gp.device_limit
+			FROM group_plans gp JOIN server_groups g ON g.id=gp.group_id
+			WHERE gp.id=? AND gp.group_id=? AND gp.active=1 AND g.status='active'`, plan, group).Scan(&name, &quota, &days, &price, &devices)
+		if err != nil {
+			return b.api.sendText(ctx, q.Message.Chat.ID, b.template(ctx, "customer_plan_unavailable", "ဤ Plan ကို အသုံးပြု၍မရတော့ပါ။", nil), nil)
+		}
+		text := b.template(ctx, "customer_plan_confirm", "ရွေးထားသော Plan\n{name} · {quota} GB · {days} ရက် · {amount} MMK · စက် {devices} လုံး\n\nOrder တင်ရန် ဆက်လုပ်ပါ။", map[string]string{"name": name, "quota": quota, "days": strconv.FormatInt(days, 10), "amount": moneyText(price), "devices": strconv.FormatInt(devices, 10)})
+		return b.api.sendText(ctx, q.Message.Chat.ID, text, &telegramMarkup{Inline: [][]telegramButton{{{b.template(ctx, "button_customer_continue", "ဆက်လုပ်ရန်", nil), fmt.Sprintf("group-confirm:%d:%d:%d", group, plan, price)}}}})
+	}
+	if len(parts) == 4 && parts[0] == "group-confirm" {
+		group, groupErr := strconv.ParseInt(parts[1], 10, 64)
+		plan, planErr := strconv.ParseInt(parts[2], 10, 64)
+		price, priceErr := strconv.ParseInt(parts[3], 10, 64)
+		if groupErr != nil || planErr != nil || priceErr != nil || group < 1 || plan < 1 || price < 1 || b.capacity == nil || q.Message.ID < 1 {
+			return errInvalid
+		}
+		return b.placeGroupPlanOrder(ctx, q.Message.Chat.ID, q.From.ID, int64(q.Message.ID), group, plan, price)
+	}
 	if len(parts) == 2 && parts[0] == "pay" {
 		id, err := strconv.ParseInt(parts[1], 10, 64)
 		if err != nil || id <= 0 {
@@ -1866,6 +1957,15 @@ func (b goTelegramBot) handleCallbackAction(ctx context.Context, updateID int64,
 		}
 		return b.requestRenewal(ctx, q.Message.Chat.ID, q.From.ID, parts[1], key, plan)
 	}
+	if len(parts) == 5 && parts[0] == "renew-group-plan" {
+		key, err1 := strconv.ParseInt(parts[2], 10, 64)
+		plan, err2 := strconv.ParseInt(parts[3], 10, 64)
+		price, err3 := strconv.ParseInt(parts[4], 10, 64)
+		if err1 != nil || err2 != nil || err3 != nil || key < 1 || plan < 1 || price < 1 || (parts[1] != "order" && parts[1] != "free") {
+			return errInvalid
+		}
+		return b.requestGroupPlanRenewal(ctx, q.Message.Chat.ID, q.From.ID, parts[1], key, plan, price)
+	}
 	return nil
 }
 
@@ -1873,13 +1973,40 @@ func (b goTelegramBot) showRenewalPlans(ctx context.Context, chat, user int64, k
 	if kind != "order" && kind != "free" {
 		return errInvalid
 	}
-	query := `SELECT 1 FROM orders WHERE id=? AND user_id=? AND status='completed' AND deleted_at IS NULL AND client_info IS NOT NULL AND panel_id IS NOT NULL AND inbound_id IS NOT NULL`
+	query := `SELECT coalesce(o.server_group_id,a.group_id,0) FROM orders o LEFT JOIN panel_group_assignments a ON a.panel_id=o.panel_id WHERE o.id=? AND o.user_id=? AND o.status='completed' AND o.deleted_at IS NULL AND o.client_info IS NOT NULL AND o.panel_id IS NOT NULL AND o.inbound_id IS NOT NULL`
 	if kind == "free" {
-		query = `SELECT 1 FROM free_keys WHERE id=? AND user_id=? AND deleted_at IS NULL AND client_info IS NOT NULL AND panel_id IS NOT NULL AND inbound_id IS NOT NULL`
+		query = `SELECT coalesce(g.group_id,a.group_id,0) FROM free_keys f LEFT JOIN free_key_allocation_groups g ON g.free_key_id=f.id LEFT JOIN panel_group_assignments a ON a.panel_id=f.panel_id WHERE f.id=? AND f.user_id=? AND f.deleted_at IS NULL AND f.client_info IS NOT NULL AND f.panel_id IS NOT NULL AND f.inbound_id IS NOT NULL`
 	}
-	var owned int
-	if err := b.shop.QueryRowContext(ctx, query, keyID, user).Scan(&owned); err != nil {
+	var group int64
+	if err := b.shop.QueryRowContext(ctx, query, keyID, user).Scan(&group); err != nil {
 		return b.api.sendText(ctx, chat, b.template(ctx, "customer_key_unavailable", "ဤ Key သည် သင့်အကောင့်နှင့် မသက်ဆိုင်ပါ သို့မဟုတ် အသုံးပြု၍မရပါ။", nil), nil)
+	}
+	if b.capacity != nil {
+		if group < 1 {
+			return b.api.sendText(ctx, chat, b.template(ctx, "customer_renewal_plans_empty", "အသုံးပြုနိုင်သော Renewal Plan မရှိသေးပါ။", nil), nil)
+		}
+		rows, err := b.shop.QueryContext(ctx, `SELECT id,name,quota_gb,validity_days,price_mmk FROM group_plans WHERE group_id=? AND active=1 ORDER BY code,id LIMIT 50`, group)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		buttons := [][]telegramButton{}
+		for rows.Next() {
+			var id, days, price int64
+			var name, quota string
+			if err := rows.Scan(&id, &name, &quota, &days, &price); err != nil {
+				return err
+			}
+			label := b.template(ctx, "customer_renewal_plan_button", "{plan} · {quota} GB · {days} ရက် · {amount} MMK", map[string]string{"plan": trimButton(name), "quota": quota, "days": strconv.FormatInt(days, 10), "amount": moneyText(price)})
+			buttons = append(buttons, []telegramButton{{label, fmt.Sprintf("renew-group-plan:%s:%d:%d:%d", kind, keyID, id, price)}})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(buttons) == 0 {
+			return b.api.sendText(ctx, chat, b.template(ctx, "customer_renewal_plans_empty", "အသုံးပြုနိုင်သော Renewal Plan မရှိသေးပါ။", nil), nil)
+		}
+		return b.api.sendText(ctx, chat, b.template(ctx, "customer_renewal_plan_prompt", "Renewal Plan ကို ရွေးပါ။ Data နှင့် သက်တမ်း သတ်မှတ်ပုံကို Admin အတည်ပြုချိန်တွင် ရွေးချယ်ပါမည်။", nil), &telegramMarkup{Inline: buttons})
 	}
 	rows, err := b.shop.QueryContext(ctx, "SELECT id,name,quota_gb,validity_days,price_mmk FROM shop_plans WHERE active=1 ORDER BY id LIMIT 20")
 	if err != nil {
@@ -1917,6 +2044,7 @@ func (b goTelegramBot) showRenewalPlans(ctx context.Context, chat, user int64, k
 
 func (b goTelegramBot) requestRenewal(ctx context.Context, chat, user int64, kind string, keyID, planID int64) error {
 	var renewalID int64
+	created := false
 	err := financeTransaction(ctx, b.shop, func(c *sql.Conn) error {
 		var panel, inbound int64
 		var raw string
@@ -1966,6 +2094,7 @@ func (b goTelegramBot) requestRenewal(ctx context.Context, chat, user int64, kin
 		if err != nil {
 			return err
 		}
+		created = true
 		_, err = c.ExecContext(ctx, "INSERT INTO key_renewal_events(renewal_id,action,created_at) VALUES(?,'requested',?)", renewalID, stamp)
 		_ = keyName
 		return err
@@ -1973,7 +2102,23 @@ func (b goTelegramBot) requestRenewal(ctx context.Context, chat, user int64, kin
 	if err != nil {
 		return b.api.sendText(ctx, chat, b.template(ctx, "customer_renewal_failed", "သက်တမ်းတိုးတောင်းဆိုမှုကို မသိမ်းနိုင်ပါ။ ဤ Key အတွက် ဆိုင်းငံ့တောင်းဆိုမှု ရှိမရှိ စစ်ဆေးပြီး ပြန်ကြိုးစားပါ။", nil), nil)
 	}
-	_ = b.notifyAdmins(ctx, "renewals", b.template(ctx, "admin_renewal_notice", "Renewal တောင်းဆိုမှု #{renewal_id} · Customer {customer_id} · Key {kind} #{key_id}", map[string]string{"renewal_id": strconv.FormatInt(renewalID, 10), "customer_id": strconv.FormatInt(user, 10), "kind": kind, "key_id": strconv.FormatInt(keyID, 10)}))
+	if created {
+		_ = b.notifyAdmins(ctx, "renewals", b.template(ctx, "admin_renewal_notice", "Renewal တောင်းဆိုမှု #{renewal_id} · Customer {customer_id} · Key {kind} #{key_id}", map[string]string{"renewal_id": strconv.FormatInt(renewalID, 10), "customer_id": strconv.FormatInt(user, 10), "kind": kind, "key_id": strconv.FormatInt(keyID, 10)}))
+	}
+	return b.api.sendText(ctx, chat, b.template(ctx, "customer_renewal_success", "Renewal တောင်းဆိုမှု #{renewal_id} ပေးပို့ပြီးပါပြီ။ Data quota နှင့် သက်တမ်းတွက်ချက်ပုံကို Admin ရွေးချယ်အတည်ပြုပါမည်။", map[string]string{"renewal_id": strconv.FormatInt(renewalID, 10)}), nil)
+}
+
+func (b goTelegramBot) requestGroupPlanRenewal(ctx context.Context, chat, user int64, kind string, keyID, groupPlanID, quotedMMK int64) error {
+	renewalID, created, err := requestGroupPlanRenewalRecord(ctx, b.shop, user, kind, keyID, groupPlanID, quotedMMK, b.now())
+	if err != nil {
+		if errors.Is(err, errConflict) {
+			return b.api.sendText(ctx, chat, b.template(ctx, "customer_plan_changed", "Plan ပြောင်းလဲသွားပါပြီ။ ပြန်ရွေးချယ်ပါ။", nil), nil)
+		}
+		return b.api.sendText(ctx, chat, b.template(ctx, "customer_renewal_failed", "သက်တမ်းတိုးတောင်းဆိုမှုကို မသိမ်းနိုင်ပါ။ ဤ Key အတွက် ဆိုင်းငံ့တောင်းဆိုမှု ရှိမရှိ စစ်ဆေးပြီး ပြန်ကြိုးစားပါ။", nil), nil)
+	}
+	if created {
+		_ = b.notifyAdmins(ctx, "renewals", b.template(ctx, "admin_renewal_notice", "Renewal တောင်းဆိုမှု #{renewal_id} · Customer {customer_id} · Key {kind} #{key_id}", map[string]string{"renewal_id": strconv.FormatInt(renewalID, 10), "customer_id": strconv.FormatInt(user, 10), "kind": kind, "key_id": strconv.FormatInt(keyID, 10)}))
+	}
 	return b.api.sendText(ctx, chat, b.template(ctx, "customer_renewal_success", "Renewal တောင်းဆိုမှု #{renewal_id} ပေးပို့ပြီးပါပြီ။ Data quota နှင့် သက်တမ်းတွက်ချက်ပုံကို Admin ရွေးချယ်အတည်ပြုပါမည်။", map[string]string{"renewal_id": strconv.FormatInt(renewalID, 10)}), nil)
 }
 
@@ -2311,6 +2456,30 @@ func (b goTelegramBot) placeOrder(ctx context.Context, chat, user int64, updateI
 		}
 		return b.api.sendText(ctx, chat, b.template(ctx, "customer_order_failed", "Order ကို ယခုမတင်နိုင်ပါ။ Wallet ထပ်မံကောက်ခံခြင်းမရှိစေရန် Admin ကို ဆက်သွယ်ပါ။", nil), nil)
 	}
+	return b.sendOrderPlaced(ctx, chat, user, order, target)
+}
+
+func (b goTelegramBot) placeGroupPlanOrder(ctx context.Context, chat, user, updateID, group, groupPlan, quotedMMK int64) error {
+	key := fmt.Sprintf("telegram-group-plan:%d:%d:%d", user, chat, updateID)
+	store := financeStore{shop: b.shop, security: b.admin, capacity: b.capacity}
+	order, err := store.checkoutGroupPlan(ctx, user, groupPlan, group, quotedMMK, key, b.now())
+	if err != nil {
+		if errors.Is(err, errFunds) {
+			return b.api.sendText(ctx, chat, b.template(ctx, "customer_wallet_insufficient", "Wallet လက်ကျန်မလုံလောက်ပါ။ ငွေဖြည့်ပြီး ပြန်ကြိုးစားပါ။", nil), nil)
+		}
+		if errors.Is(err, errConflict) || errors.Is(err, sql.ErrNoRows) {
+			return b.api.sendText(ctx, chat, b.template(ctx, "customer_plan_changed", "Plan ပြောင်းလဲသွားပါပြီ။ ပြန်ရွေးချယ်ပါ။", nil), nil)
+		}
+		return b.api.sendText(ctx, chat, b.template(ctx, "customer_order_failed", "Order ကို ယခုမတင်နိုင်ပါ။ Wallet ထပ်မံကောက်ခံခြင်းမရှိစေရန် Admin ကို ဆက်သွယ်ပါ။", nil), nil)
+	}
+	var target tgTarget
+	if err := b.shop.QueryRowContext(ctx, `SELECT p.name,o.inbound_id FROM go_provisioning_operations o JOIN panels p ON p.id=o.panel_id WHERE o.order_id=?`, order).Scan(&target.panelName, &target.inboundID); err != nil {
+		return b.api.sendText(ctx, chat, b.template(ctx, "customer_order_failed", "Order ကို ယခုမတင်နိုင်ပါ။ Wallet ထပ်မံကောက်ခံခြင်းမရှိစေရန် Admin ကို ဆက်သွယ်ပါ။", nil), nil)
+	}
+	return b.sendOrderPlaced(ctx, chat, user, order, target)
+}
+
+func (b goTelegramBot) sendOrderPlaced(ctx context.Context, chat, user, order int64, target tgTarget) error {
 	adminNotice := b.template(ctx, "admin_order_notice", "Order အသစ် #{order_id} · Customer {customer_id} · {panel} / Inbound {inbound_id} · Admin Web App တွင် Provision ပြုလုပ်ပါ။", map[string]string{"order_id": strconv.FormatInt(order, 10), "customer_id": strconv.FormatInt(user, 10), "panel": target.panelName, "inbound_id": strconv.FormatInt(target.inboundID, 10)})
 	if err := b.notifyAdmins(ctx, "keys", adminNotice); err != nil {
 		return err

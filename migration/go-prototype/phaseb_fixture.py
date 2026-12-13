@@ -45,7 +45,10 @@ def main():
         db.execute("INSERT INTO topups(user_id,amount,status,created) VALUES(41,6000,'approved',?)", (stamp,))
         db.execute("INSERT INTO panels(id,name,base_url,username,password_enc,share_host,created) VALUES(7,'Fixture Panel','https://panel.invalid','sample',?,'vpn.invalid',?)",
                    (encrypt("synthetic-panel-password"), stamp))
-        db.execute("INSERT INTO panel_monitoring VALUES(7,'https://monitor.invalid',?,?,0,90,90,90,30,1)",
+        db.execute("""INSERT INTO panel_monitoring(
+                       panel_id,endpoint,token_enc,token_hash,alerts_enabled,cpu_limit,memory_limit,disk_limit,
+                       cooldown_minutes,version,poll_interval_sec,failure_threshold)
+                   VALUES(7,'https://monitor.invalid',?,?,0,90,90,90,30,1,20,3)""",
                    (encrypt("synthetic-monitor-token"), hashlib.sha256(b"synthetic-monitor-token").hexdigest()))
         db.execute("INSERT INTO shop_plans(id,name,quota_gb,validity_days,price_mmk,device_limit) VALUES(9,'Fixture Plan','12',30,3000,2)")
         db.execute("INSERT INTO kbzpay_accounts(name,account_number,instructions,qr_png) VALUES('Fixture KBZPay','000000000','sample',?)", (b"synthetic-qr-bytes",))

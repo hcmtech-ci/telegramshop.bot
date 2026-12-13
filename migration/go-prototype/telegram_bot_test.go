@@ -453,6 +453,216 @@ func TestTelegramCheckoutGroupCallbacks(t *testing.T) {
 	}
 }
 
+func TestTelegramGroupPlanPurchaseSnapshotsServerPriceAndReplays(t *testing.T) {
+	ctx := context.Background()
+	db, adminPath := capacityFixture(t)
+	if err := migrateGroupPlans(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := sql.Open("sqlite", sqliteURI(adminPath, "ro"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	var group, panel, offer int64
+	for query, dest := range map[string]*int64{
+		"SELECT id FROM server_groups WHERE stable_id='sg'":   &group,
+		"SELECT id FROM panels WHERE name='Capacity fixture'": &panel,
+	} {
+		if err := db.QueryRow(query).Scan(dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec("INSERT INTO panel_group_assignments VALUES(?,?,1,'fixture')", panel, group); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT id FROM group_plans WHERE group_id=? AND source_plan_id=9 AND active=1", group).Scan(&offer); err != nil {
+		t.Fatal(err)
+	}
+	var payloads []struct {
+		Text   string `json:"text"`
+		Markup struct {
+			Inline [][]struct {
+				Text string `json:"text"`
+				Data string `json:"callback_data"`
+			} `json:"inline_keyboard"`
+		} `json:"reply_markup"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Text   string `json:"text"`
+			Markup struct {
+				Inline [][]struct {
+					Text string `json:"text"`
+					Data string `json:"callback_data"`
+				} `json:"inline_keyboard"`
+			} `json:"reply_markup"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		payloads = append(payloads, payload)
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":15}}`))
+	}))
+	defer server.Close()
+	api := newTelegramAPI("SYNTHETIC_TOKEN")
+	api.base = server.URL
+	now := time.Now().UTC()
+	bot := goTelegramBot{shop: db, admin: securityStore{db: admin}, api: api, now: func() time.Time { return now }, capacity: &capacityService{shop: db, now: func() time.Time { return now }, read: func(_ context.Context, panelID int64) (remotePanelCapacity, error) {
+		return syntheticCapacityRead(panelID, 13, 0, now)(context.Background(), panelID)
+	}}}
+	if err := bot.showPlans(ctx, 41); err != nil {
+		t.Fatal(err)
+	}
+	click := func(data string, message int64) {
+		t.Helper()
+		msg := &telegramMessage{ID: message}
+		msg.Chat.ID, msg.Chat.Type = 41, "private"
+		if err := bot.handleCallback(ctx, message, telegramCallback{ID: fmt.Sprintf("purchase-%d", message), From: telegramUser{ID: 41}, Data: data, Message: msg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	click(fmt.Sprintf("shop-group:%d", group), 11)
+	click(fmt.Sprintf("group-plan:%d:%d", group, offer), 12)
+	confirm := fmt.Sprintf("group-confirm:%d:%d:3000", group, offer)
+	click(confirm, 13)
+	click(confirm, 13)
+	var count int
+	var savedOffer, savedGroup, amount int64
+	if err := db.QueryRow("SELECT count(*),max(group_plan_id),max(server_group_id),max(amount) FROM orders WHERE user_id=41 AND checkout_token LIKE 'checkout:41:telegram-group-plan:%'").Scan(&count, &savedOffer, &savedGroup, &amount); err != nil || count != 1 || savedOffer != offer || savedGroup != group || amount != 3000 {
+		t.Fatal("group purchase was not durably price/group snapshotted exactly once", count, savedOffer, savedGroup, amount, err)
+	}
+	if balance, err := walletBalance(ctx, db, 41); err != nil || balance != 3000 {
+		t.Fatal("duplicate Telegram confirmation changed wallet twice", balance, err)
+	}
+	var confirms int
+	for _, payload := range payloads {
+		for _, row := range payload.Markup.Inline {
+			for _, button := range row {
+				if button.Data == confirm {
+					confirms++
+				}
+			}
+		}
+	}
+	if confirms != 1 {
+		t.Fatalf("purchase confirmation callback was not stable: %d occurrences", confirms)
+	}
+	var racePlan int64
+	if err := db.QueryRow(`INSERT INTO group_plans(group_id,code,name,quota_gb,validity_days,price_mmk,device_limit,active,created_at,updated_at)
+		VALUES(?, 'price-race','Price Race','1',10,2000,1,1,'fixture','fixture') RETURNING id`, group).Scan(&racePlan); err != nil {
+		t.Fatal(err)
+	}
+	click(fmt.Sprintf("group-plan:%d:%d", group, racePlan), 16)
+	staleConfirmation := fmt.Sprintf("group-confirm:%d:%d:2000", group, racePlan)
+	if _, err := db.Exec("UPDATE group_plans SET price_mmk=3500 WHERE id=?", racePlan); err != nil {
+		t.Fatal(err)
+	}
+	click(staleConfirmation, 17)
+	if err := db.QueryRow("SELECT count(*) FROM orders WHERE user_id=41 AND checkout_token LIKE 'checkout:41:telegram-group-plan:%'").Scan(&count); err != nil || count != 1 {
+		t.Fatal("stale confirmation created another order", count, err)
+	}
+	if balance, err := walletBalance(ctx, db, 41); err != nil || balance != 3000 {
+		t.Fatal("stale confirmation charged the wallet", balance, err)
+	}
+}
+
+func TestTelegramRenewalOffersRemainBoundToExistingKeyGroup(t *testing.T) {
+	ctx := context.Background()
+	db, adminPath := capacityFixture(t)
+	if err := migrateGroupPlans(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := sql.Open("sqlite", sqliteURI(adminPath, "ro"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	var group, otherGroup, panel, offer, otherOffer int64
+	for query, dest := range map[string]*int64{
+		"SELECT id FROM server_groups WHERE stable_id='sg'":   &group,
+		"SELECT id FROM server_groups WHERE stable_id='us'":   &otherGroup,
+		"SELECT id FROM panels WHERE name='Capacity fixture'": &panel,
+	} {
+		if err := db.QueryRow(query).Scan(dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec("INSERT OR REPLACE INTO panel_group_assignments VALUES(?,?,1,'fixture')", panel, group); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT id FROM group_plans WHERE group_id=? AND source_plan_id=9 AND active=1", group).Scan(&offer); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT id FROM group_plans WHERE group_id=? AND source_plan_id=9 AND active=1", otherGroup).Scan(&otherOffer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE orders SET user_id=41,status='completed',deleted_at=NULL,client_info='{"email":"renewal-fixture"}',panel_id=?,inbound_id=13,server_group_id=? WHERE id=11`, panel, group); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE key_renewals SET status='complete' WHERE key_kind='o' AND key_id=11 AND status IN ('pending','reserved','recovery')"); err != nil {
+		t.Fatal(err)
+	}
+	var callbacks []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Markup struct {
+				Inline [][]struct {
+					Data string `json:"callback_data"`
+				} `json:"inline_keyboard"`
+			} `json:"reply_markup"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		for _, row := range payload.Markup.Inline {
+			for _, button := range row {
+				callbacks = append(callbacks, button.Data)
+			}
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":22}}`))
+	}))
+	defer server.Close()
+	api := newTelegramAPI("SYNTHETIC_TOKEN")
+	api.base = server.URL
+	bot := goTelegramBot{shop: db, admin: securityStore{db: admin}, api: api, now: time.Now, capacity: &capacityService{shop: db}}
+	if err := bot.showRenewalPlans(ctx, 41, 41, "order", 11); err != nil {
+		t.Fatal(err)
+	}
+	selected := fmt.Sprintf("renew-group-plan:order:11:%d:3000", offer)
+	foundSelected := false
+	for _, callback := range callbacks {
+		if callback == selected {
+			foundSelected = true
+		}
+		if strings.HasPrefix(callback, fmt.Sprintf("renew-group-plan:order:11:%d:", otherOffer)) {
+			t.Fatal("renewal offered a plan from a different group", callback)
+		}
+	}
+	if !foundSelected {
+		t.Fatal("renewal did not offer a plan from the key's own group", callbacks)
+	}
+	msg := &telegramMessage{ID: 23}
+	msg.Chat.ID, msg.Chat.Type = 41, "private"
+	if err := bot.handleCallback(ctx, 23, telegramCallback{ID: "renew-group-plan", From: telegramUser{ID: 41}, Data: selected, Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bot.handleCallback(ctx, 24, telegramCallback{ID: "renew-group-plan-replay", From: telegramUser{ID: 41}, Data: selected, Message: msg}); err != nil {
+		t.Fatal(err)
+	}
+	var count, snapGroup, snapOffer, snapPrice, snapDays int64
+	if err := db.QueryRow("SELECT count(*),max(server_group_id),max(group_plan_id),max(price_mmk),max(duration_days) FROM key_renewals WHERE key_kind='o' AND key_id=11 AND status='pending'").Scan(&count, &snapGroup, &snapOffer, &snapPrice, &snapDays); err != nil || count != 1 || snapGroup != group || snapOffer != offer || snapPrice != 3000 || snapDays != 30 {
+		t.Fatal("renewal did not preserve key group or offer snapshot", count, snapGroup, snapOffer, snapPrice, snapDays, err)
+	}
+	if _, err := db.Exec("UPDATE group_plans SET price_mmk=9900,quota_gb='50',validity_days=90 WHERE id=?", offer); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot string
+	if err := db.QueryRow("SELECT price_mmk||':'||purchased_bytes||':'||duration_days FROM key_renewals WHERE key_kind='o' AND key_id=11 AND status='pending'").Scan(&snapshot); err != nil || snapshot != fmt.Sprintf("3000:%d:30", 12<<30) {
+		t.Fatal("changing catalog terms altered pending renewal snapshot", snapshot, err)
+	}
+}
+
 func TestTelegramAdminGroupIssueCallbacks(t *testing.T) {
 	ctx := context.Background()
 	db, adminPath := capacityFixture(t)

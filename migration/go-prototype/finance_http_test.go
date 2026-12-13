@@ -35,6 +35,9 @@ func TestFinanceRoutes(t *testing.T) {
 	if err := migrateAllocation(ctx, shop); err != nil {
 		t.Fatal(err)
 	}
+	if err := migrateGroupPlans(ctx, shop); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	const origin = "https://fixture.example.test"
 	const fakeBot = "mock-fixture-bot-token"
@@ -274,6 +277,10 @@ func TestFinanceRoutes(t *testing.T) {
 	if _, err := shop.Exec("UPDATE server_groups SET status='paused' WHERE id=?", sg); err != nil {
 		t.Fatal(err)
 	}
+	groupOffersPath := "/api/customer/server-groups/" + strconv.FormatInt(sg, 10) + "/plans"
+	if res := customerCall("GET", groupOffersPath, 41, nil, false); res.Code != 404 {
+		t.Fatal("paused group offers remained available", res.Code, res.Body.String())
+	}
 	if res := customerCall("POST", "/api/customer/checkout", 41, groupForm, false); res.Code != 503 {
 		t.Fatal(res.Code, res.Body.String())
 	}
@@ -282,6 +289,9 @@ func TestFinanceRoutes(t *testing.T) {
 	}
 	if _, err := shop.Exec("UPDATE server_groups SET status='active' WHERE id=?", sg); err != nil {
 		t.Fatal(err)
+	}
+	if res := customerCall("GET", groupOffersPath, 41, nil, false); res.Code != 200 || !strings.Contains(res.Body.String(), `"group_id":`) {
+		t.Fatal("active group offers were not returned", res.Code, res.Body.String())
 	}
 	if err := financeTransaction(ctx, shop, func(c *sql.Conn) error {
 		_, err := changeWallet(ctx, c, 41, 3000, 0, "synthetic grouped checkout funds", now.UTC().Format(time.RFC3339Nano))
@@ -308,5 +318,67 @@ func TestFinanceRoutes(t *testing.T) {
 	}
 	if amount, err := walletBalance(ctx, shop, 41); err != nil || amount != 50 {
 		t.Fatal(amount, err)
+	}
+	if res := customerCall("GET", "/api/customer/server-groups/"+strconv.FormatInt(sg, 10)+"/plans", 41, nil, false); res.Code != 200 || !strings.Contains(res.Body.String(), `"price_mmk":3000`) {
+		t.Fatal("authenticated group offer list missing server-priced offer", res.Code, res.Body.String())
+	}
+	if _, err := shop.Exec("UPDATE users SET balance=balance+10000 WHERE id=41"); err != nil {
+		t.Fatal(err)
+	}
+	var groupOffer int64
+	if err := shop.QueryRow("SELECT id FROM group_plans WHERE group_id=? AND source_plan_id=9 AND active=1", sg).Scan(&groupOffer); err != nil {
+		t.Fatal(err)
+	}
+	planCheckout := url.Values{"group_id": {strconv.FormatInt(sg, 10)}, "group_plan_id": {strconv.FormatInt(groupOffer, 10)}, "quoted_price_mmk": {"2999"}, "idempotency_key": {"phase-e06-offer"}}
+	if stale := customerCall("POST", "/api/customer/checkout", 41, planCheckout, false); stale.Code != 409 {
+		t.Fatal("stale offer quote was not rejected", stale.Code, stale.Body.String())
+	}
+	planCheckout.Set("quoted_price_mmk", "3000")
+	firstOffer := customerCall("POST", "/api/customer/checkout", 41, planCheckout, false)
+	secondOffer := customerCall("POST", "/api/customer/checkout", 41, planCheckout, false)
+	if firstOffer.Code != 200 || secondOffer.Code != 200 || firstOffer.Body.String() != secondOffer.Body.String() {
+		t.Fatal("group offer checkout was not idempotent", firstOffer.Code, firstOffer.Body.String(), secondOffer.Code, secondOffer.Body.String())
+	}
+	var planSnapshot, groupSnapshot, amountSnapshot int64
+	if err := shop.QueryRow("SELECT group_plan_id,server_group_id,amount FROM orders WHERE checkout_token='checkout:41:phase-e06-offer'").Scan(&planSnapshot, &groupSnapshot, &amountSnapshot); err != nil || planSnapshot != groupOffer || groupSnapshot != sg || amountSnapshot != 3000 {
+		t.Fatal("group offer was not immutably snapshotted", planSnapshot, groupSnapshot, amountSnapshot, err)
+	}
+	if amount, err := walletBalance(ctx, shop, 41); err != nil || amount != 7050 {
+		t.Fatal("group offer charged incorrectly or more than once", amount, err)
+	}
+	var offerOrder, offerPanel, offerInbound int64
+	if err := shop.QueryRow(`SELECT o.id,p.panel_id,p.inbound_id FROM orders o JOIN go_provisioning_operations p ON p.order_id=o.id WHERE o.checkout_token='checkout:41:phase-e06-offer'`).Scan(&offerOrder, &offerPanel, &offerInbound); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shop.Exec(`UPDATE orders SET status='completed',client_info='{"email":"api-renewal-fixture"}',panel_id=?,inbound_id=?,server_group_id=? WHERE id=?`, offerPanel, offerInbound, sg, offerOrder); err != nil {
+		t.Fatal(err)
+	}
+	renewalOffersPath := fmt.Sprintf("/api/customer/keys/order/%d/renewal-plans", offerOrder)
+	if res := customerCall("GET", renewalOffersPath, 41, nil, false); res.Code != 200 || !strings.Contains(res.Body.String(), `"group_id":`) {
+		t.Fatal("customer renewal offers did not return the existing key's group", res.Code, res.Body.String())
+	}
+	if res := customerCall("GET", renewalOffersPath, 99, nil, false); res.Code != 404 {
+		t.Fatal("another customer read renewal offers for this key", res.Code, res.Body.String())
+	}
+	renewPath := fmt.Sprintf("/api/customer/keys/order/%d/renewals", offerOrder)
+	renewForm := url.Values{"group_plan_id": {strconv.FormatInt(groupOffer, 10)}, "quoted_price_mmk": {"2999"}}
+	if stale := customerCall("POST", renewPath, 41, renewForm, false); stale.Code != 409 {
+		t.Fatal("stale renewal quote accepted", stale.Code, stale.Body.String())
+	}
+	renewForm.Set("quoted_price_mmk", "3000")
+	firstRenew := customerCall("POST", renewPath, 41, renewForm, false)
+	secondRenew := customerCall("POST", renewPath, 41, renewForm, false)
+	if firstRenew.Code != 200 || secondRenew.Code != 200 || firstRenew.Body.String() != secondRenew.Body.String() {
+		t.Fatal("renewal request was not idempotent", firstRenew.Code, firstRenew.Body.String(), secondRenew.Code, secondRenew.Body.String())
+	}
+	var renewalGroup, renewalOffer, renewalPrice int64
+	if err := shop.QueryRow("SELECT server_group_id,group_plan_id,price_mmk FROM key_renewals WHERE key_kind='o' AND key_id=? AND status='pending'", offerOrder).Scan(&renewalGroup, &renewalOffer, &renewalPrice); err != nil || renewalGroup != sg || renewalOffer != groupOffer || renewalPrice != 3000 {
+		t.Fatal("renewal did not snapshot its group and price", renewalGroup, renewalOffer, renewalPrice, err)
+	}
+	if _, err := shop.Exec("UPDATE group_plans SET price_mmk=4000 WHERE id=?", groupOffer); err != nil {
+		t.Fatal(err)
+	}
+	if err := shop.QueryRow("SELECT price_mmk FROM key_renewals WHERE key_kind='o' AND key_id=? AND status='pending'", offerOrder).Scan(&renewalPrice); err != nil || renewalPrice != 3000 {
+		t.Fatal("catalog edit rewrote pending renewal price", renewalPrice, err)
 	}
 }

@@ -210,10 +210,149 @@ func mountCustomerFinance(mux *http.ServeMux, store financeStore, botToken strin
 		}
 		customerJSON(w, groups)
 	})
+	register("GET /api/customer/server-groups/{group_id}/plans", func(w http.ResponseWriter, r *http.Request, _ int64) {
+		group, err := strconv.ParseInt(r.PathValue("group_id"), 10, 64)
+		if err != nil || group < 1 {
+			financialResponse(w, errInvalid)
+			return
+		}
+		var active int
+		if err := store.shop.QueryRowContext(r.Context(), "SELECT count(*) FROM server_groups WHERE id=? AND status='active'", group).Scan(&active); err != nil {
+			financialResponse(w, err)
+			return
+		}
+		if active == 0 {
+			http.Error(w, "server group unavailable", http.StatusNotFound)
+			return
+		}
+		rows, err := store.shop.QueryContext(r.Context(), `SELECT gp.id,gp.group_id,g.display_name,gp.code,gp.name,gp.quota_gb,gp.validity_days,gp.price_mmk,gp.device_limit
+			FROM group_plans gp JOIN server_groups g ON g.id=gp.group_id
+			WHERE gp.group_id=? AND gp.active=1 AND g.status='active' ORDER BY gp.code,gp.id`, group)
+		if err != nil {
+			financialResponse(w, err)
+			return
+		}
+		defer rows.Close()
+		type offer struct {
+			ID           int64  `json:"id"`
+			GroupID      int64  `json:"group_id"`
+			GroupName    string `json:"group_name"`
+			Code         string `json:"code"`
+			Name         string `json:"name"`
+			QuotaGB      string `json:"quota_gb"`
+			ValidityDays int64  `json:"validity_days"`
+			PriceMMK     int64  `json:"price_mmk"`
+			DeviceLimit  int64  `json:"device_limit"`
+		}
+		items := []offer{}
+		for rows.Next() {
+			var item offer
+			if err := rows.Scan(&item.ID, &item.GroupID, &item.GroupName, &item.Code, &item.Name, &item.QuotaGB, &item.ValidityDays, &item.PriceMMK, &item.DeviceLimit); err != nil {
+				financialResponse(w, err)
+				return
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			financialResponse(w, err)
+			return
+		}
+		customerJSON(w, items)
+	})
+	register("GET /api/customer/keys/{kind}/{id}/renewal-plans", func(w http.ResponseWriter, r *http.Request, customer int64) {
+		kind := r.PathValue("kind")
+		keyID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || keyID < 1 {
+			financialResponse(w, errInvalid)
+			return
+		}
+		group, err := customerKeyGroupID(r.Context(), store.shop, customer, kind, keyID)
+		if err != nil {
+			financialResponse(w, err)
+			return
+		}
+		rows, err := store.shop.QueryContext(r.Context(), `SELECT id,group_id,name,quota_gb,validity_days,price_mmk,device_limit
+			FROM group_plans WHERE group_id=? AND active=1 ORDER BY code,id`, group)
+		if err != nil {
+			financialResponse(w, err)
+			return
+		}
+		defer rows.Close()
+		type renewalOffer struct {
+			ID           int64  `json:"id"`
+			GroupID      int64  `json:"group_id"`
+			Name         string `json:"name"`
+			QuotaGB      string `json:"quota_gb"`
+			ValidityDays int64  `json:"validity_days"`
+			PriceMMK     int64  `json:"price_mmk"`
+			DeviceLimit  int64  `json:"device_limit"`
+		}
+		offers := []renewalOffer{}
+		for rows.Next() {
+			var offer renewalOffer
+			if err := rows.Scan(&offer.ID, &offer.GroupID, &offer.Name, &offer.QuotaGB, &offer.ValidityDays, &offer.PriceMMK, &offer.DeviceLimit); err != nil {
+				financialResponse(w, err)
+				return
+			}
+			offers = append(offers, offer)
+		}
+		if err := rows.Err(); err != nil {
+			financialResponse(w, err)
+			return
+		}
+		customerJSON(w, offers)
+	})
+	register("POST /api/customer/keys/{kind}/{id}/renewals", func(w http.ResponseWriter, r *http.Request, customer int64) {
+		r.Body = http.MaxBytesReader(w, r.Body, 2048)
+		if err := r.ParseForm(); err != nil {
+			financialResponse(w, errInvalid)
+			return
+		}
+		kind := r.PathValue("kind")
+		keyID, idErr := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		offerID, offerErr := strconv.ParseInt(r.PostForm.Get("group_plan_id"), 10, 64)
+		quote, quoteErr := strconv.ParseInt(r.PostForm.Get("quoted_price_mmk"), 10, 64)
+		if idErr != nil || offerErr != nil || quoteErr != nil || keyID < 1 || offerID < 1 || quote < 1 {
+			financialResponse(w, errInvalid)
+			return
+		}
+		renewalID, created, err := requestGroupPlanRenewalRecord(r.Context(), store.shop, customer, kind, keyID, offerID, quote, clock())
+		if err != nil {
+			financialResponse(w, err)
+			return
+		}
+		if created {
+			bot := goTelegramBot{shop: store.shop, admin: store.security, now: clock}
+			message := bot.template(r.Context(), "admin_renewal_notice", "Renewal တောင်းဆိုမှု #{renewal_id} · Customer {customer_id} · Key {kind} #{key_id}", map[string]string{"renewal_id": strconv.FormatInt(renewalID, 10), "customer_id": strconv.FormatInt(customer, 10), "kind": kind, "key_id": strconv.FormatInt(keyID, 10)})
+			_ = bot.notifyAdmins(r.Context(), "renewals", message)
+		}
+		customerJSON(w, map[string]string{"renewal_id": strconv.FormatInt(renewalID, 10), "status": "pending"})
+	})
 	register("POST /api/customer/checkout", func(w http.ResponseWriter, r *http.Request, id int64) {
 		r.Body = http.MaxBytesReader(w, r.Body, 2048)
 		if err := r.ParseForm(); err != nil {
 			financialResponse(w, errInvalid)
+			return
+		}
+		if rawOffer := r.PostForm.Get("group_plan_id"); rawOffer != "" {
+			offerID, offerErr := strconv.ParseInt(rawOffer, 10, 64)
+			group, groupErr := strconv.ParseInt(r.PostForm.Get("group_id"), 10, 64)
+			if offerErr != nil || groupErr != nil || offerID < 1 || group < 1 || r.PostForm.Has("panel_id") || r.PostForm.Has("inbound_id") {
+				financialResponse(w, errInvalid)
+				return
+			}
+			rawQuote := r.PostForm.Get("quoted_price_mmk")
+			quote, quoteErr := strconv.ParseInt(rawQuote, 10, 64)
+			if quoteErr != nil || quote < 1 {
+				financialResponse(w, errInvalid)
+				return
+			}
+			order, err := store.checkoutGroupPlan(r.Context(), id, offerID, group, quote, r.PostForm.Get("idempotency_key"), clock())
+			if err != nil {
+				financialResponse(w, err)
+				return
+			}
+			customerJSON(w, map[string]string{"order_id": strconv.FormatInt(order, 10)})
 			return
 		}
 		plan, pErr := strconv.ParseInt(r.PostForm.Get("plan_id"), 10, 64)

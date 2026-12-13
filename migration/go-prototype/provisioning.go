@@ -551,6 +551,25 @@ func (s financeStore) checkoutGroup(ctx context.Context, customer, plan, mmk, gr
 	if customer < 1 || plan < 1 || mmk < 1 || group < 1 || strings.TrimSpace(key) != key || len(key) < 1 || len(key) > 128 {
 		return 0, errInvalid
 	}
+	schema, err := identifySchema(ctx, s.shop, "shop.sqlite3")
+	if err != nil {
+		return 0, err
+	}
+	if schema.version < 18 {
+		return s.checkoutGroupPreV18(ctx, customer, plan, mmk, group, key, now)
+	}
+	var groupPlan int64
+	if err := s.shop.QueryRowContext(ctx, `SELECT id FROM group_plans WHERE group_id=? AND source_plan_id=? AND active=1`, group, plan).Scan(&groupPlan); err != nil {
+		return 0, errConflict
+	}
+	return s.checkoutGroupPlan(ctx, customer, groupPlan, group, mmk, key, now)
+}
+
+// checkoutGroupPreV18 keeps the legacy test/restore compatibility path for a
+// database that has not yet run the v18 group-offer migration. Production
+// startup migrates before mounting customer routes; v18 requests cannot reach
+// this global-catalog fallback.
+func (s financeStore) checkoutGroupPreV18(ctx context.Context, customer, plan, mmk, group int64, key string, now time.Time) (int64, error) {
 	if s.capacity == nil {
 		return 0, errCapacityUnavailable
 	}
@@ -558,8 +577,8 @@ func (s financeStore) checkoutGroup(ctx context.Context, customer, plan, mmk, gr
 	replay := func() (int64, error) {
 		var order, oldPlan, oldPrice, oldGroup int64
 		err := s.shop.QueryRowContext(ctx, `SELECT o.id,o.plan_id,o.amount,coalesce(d.group_id,0)
-			FROM orders o LEFT JOIN allocation_decisions d ON d.operation_id=o.checkout_token
-			WHERE o.checkout_token=? AND o.user_id=?`, id, customer).Scan(&order, &oldPlan, &oldPrice, &oldGroup)
+			FROM orders o LEFT JOIN allocation_decisions d ON d.operation_id=o.checkout_token WHERE o.checkout_token=? AND o.user_id=?`, id, customer).
+			Scan(&order, &oldPlan, &oldPrice, &oldGroup)
 		if err != nil {
 			return 0, err
 		}
@@ -576,8 +595,7 @@ func (s financeStore) checkoutGroup(ctx context.Context, customer, plan, mmk, gr
 		return 0, err
 	}
 	var name string
-	err = s.shop.QueryRowContext(ctx, "SELECT coalesce(name,'') FROM users WHERE id=?", customer).Scan(&name)
-	if err != nil {
+	if err := s.shop.QueryRowContext(ctx, "SELECT coalesce(name,'') FROM users WHERE id=?", customer).Scan(&name); err != nil {
 		return 0, err
 	}
 	stable := hashText(id)
@@ -599,10 +617,117 @@ func (s financeStore) checkoutGroup(ctx context.Context, customer, plan, mmk, gr
 		return replay()
 	}
 	if err != nil {
-		// A competing request can finish while this request is reading capacity.
 		if order, replayErr := replay(); !errors.Is(replayErr, sql.ErrNoRows) {
 			return order, replayErr
 		}
+		return 0, err
+	}
+	return order, nil
+}
+
+// checkoutGroupPlan charges and snapshots the server-authoritative group offer.
+// quotedMMK is optional; when supplied it is only a stale-quote check and never
+// the source of the charged amount.
+func (s financeStore) checkoutGroupPlan(ctx context.Context, customer, groupPlan, group, quotedMMK int64, key string, now time.Time) (int64, error) {
+	if customer < 1 || groupPlan < 1 || group < 1 || quotedMMK < 1 || strings.TrimSpace(key) != key || len(key) < 1 || len(key) > 128 {
+		return 0, errInvalid
+	}
+	if s.capacity == nil {
+		return 0, errCapacityUnavailable
+	}
+	id := fmt.Sprintf("checkout:%d:%s", customer, key)
+	replay := func() (int64, error) {
+		var order, oldGroupPlan, oldPrice, oldGroup int64
+		err := s.shop.QueryRowContext(ctx, `SELECT o.id,coalesce(o.group_plan_id,0),o.amount,coalesce(o.server_group_id,0)
+			FROM orders o WHERE o.checkout_token=? AND o.user_id=?`, id, customer).Scan(&order, &oldGroupPlan, &oldPrice, &oldGroup)
+		if err != nil {
+			return 0, err
+		}
+		if oldGroupPlan != groupPlan || oldGroup != group || (quotedMMK > 0 && oldPrice != quotedMMK) {
+			return 0, errConflict
+		}
+		return order, nil
+	}
+	if order, err := replay(); !errors.Is(err, sql.ErrNoRows) {
+		return order, err
+	}
+	var offerGroup int64
+	if err := s.shop.QueryRowContext(ctx, `SELECT group_id FROM group_plans WHERE id=? AND active=1`, groupPlan).Scan(&offerGroup); err != nil {
+		return 0, errConflict
+	}
+	if offerGroup != group {
+		return 0, errConflict
+	}
+	client, err := operationUUID()
+	if err != nil {
+		return 0, err
+	}
+	var name string
+	if err := s.shop.QueryRowContext(ctx, "SELECT coalesce(name,'') FROM users WHERE id=?", customer).Scan(&name); err != nil {
+		return 0, err
+	}
+	stable := hashText(id)
+	email := assignedClientEmail(name, customer, stable)
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	var order int64
+	err = s.capacity.allocateInGroup(ctx, group, id, client, email, func(c *sql.Conn, panel, inbound int64) error {
+		var err error
+		order, err = writeGroupPlanOrder(ctx, c, customer, groupPlan, group, quotedMMK, id, stamp)
+		if err != nil {
+			return err
+		}
+		_, err = c.ExecContext(ctx, `INSERT INTO go_provisioning_operations
+			(operation_id,order_id,client_id,panel_id,inbound_id,state,updated_at,client_email,subscription_id)
+			VALUES(?,?,?,?,?,'reserved',?,?,?)`, id, order, client, panel, inbound, stamp, email, "s"+stable[:31])
+		return err
+	})
+	if errors.Is(err, errAllocationExists) {
+		return replay()
+	}
+	if err != nil {
+		if order, replayErr := replay(); !errors.Is(replayErr, sql.ErrNoRows) {
+			return order, replayErr
+		}
+		return 0, err
+	}
+	return order, nil
+}
+
+func writeGroupPlanOrder(ctx context.Context, c *sql.Conn, customer, groupPlan, group, quotedMMK int64, id, stamp string) (int64, error) {
+	var name, quota string
+	var price, days, devices int64
+	var source sql.NullInt64
+	var active bool
+	var groupStatus string
+	if err := c.QueryRowContext(ctx, `SELECT gp.name,gp.quota_gb,gp.price_mmk,gp.validity_days,gp.device_limit,gp.source_plan_id,gp.active,g.status
+		FROM group_plans gp JOIN server_groups g ON g.id=gp.group_id WHERE gp.id=? AND gp.group_id=?`, groupPlan, group).
+		Scan(&name, &quota, &price, &days, &devices, &source, &active, &groupStatus); err != nil {
+		return 0, err
+	}
+	if !active || groupStatus != "active" || (quotedMMK > 0 && quotedMMK != price) || days <= 0 || days > 3650 || devices <= 0 {
+		return 0, errConflict
+	}
+	if _, err := quotaFromGB(quota); err != nil {
+		return 0, errInvalid
+	}
+	var planID any
+	if source.Valid {
+		planID = source.Int64
+	}
+	row, err := c.ExecContext(ctx, `INSERT INTO orders(user_id,plan,months,devices,amount,status,created,plan_id,quota_gb,validity_days,price_mmk,device_limit,checkout_token,server_group_id,group_plan_id)
+		VALUES(?,?,0,?,?,'awaiting_admin',?,?,?,?,?,?,?,?,?)`, customer, name, devices, price, stamp, planID, quota, days, price, devices, id, group, groupPlan)
+	if err != nil {
+		return 0, err
+	}
+	order, err := row.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	ledger, err := changeWallet(ctx, c, customer, -price, 0, "Order funds reserved", stamp)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := c.ExecContext(ctx, `INSERT INTO go_financial_actions VALUES(?,?,?,?,?,?,?,?)`, id, "reservation", order, 0, -price, "Order funds reserved", stamp, ledger); err != nil {
 		return 0, err
 	}
 	return order, nil

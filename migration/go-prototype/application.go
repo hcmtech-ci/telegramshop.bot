@@ -157,6 +157,7 @@ func applicationRouter(store securityStore, config appConfig, clock func() time.
 		mountFinance(mux, finance, config.origin, clock, provision, renewal)
 		mountPanels(mux, store, panels, cache, monitors, clock, config.origin)
 		mountServerGroups(mux, store, config.finance, clock, config.origin)
+		mountGroupPlans(mux, store, config.finance, clock, config.origin)
 		mountCapacity(mux, store, config.finance, finance.capacity, clock, config.origin)
 		if config.botToken != "" {
 			validator := config.targetValidator
@@ -208,7 +209,7 @@ func runApplication() error {
 		if err := migratePanelMonitoring(ctx, shop); err != nil {
 			return err
 		}
-		if err := migrateCleanupReview(ctx, shop); err != nil {
+		if err := migrateGroupPlans(ctx, shop); err != nil {
 			return err
 		}
 		if config.telegramEnabled {
