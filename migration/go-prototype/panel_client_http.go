@@ -112,6 +112,10 @@ func mountPanelClientRoutes(register func(string, http.HandlerFunc), security se
 				enabled = false
 			}
 			if operationErr == nil {
+				if err := emergencyGuard(r.Context(), store.db, panelID); err != nil {
+					financialResponse(w, err)
+					return
+				}
 				operationErr = client.updateClient(r.Context(), before, inboundID, quota, expiry, devices, enabled)
 			}
 		}

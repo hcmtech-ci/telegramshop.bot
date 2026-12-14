@@ -17,6 +17,7 @@ type monitorBytes struct {
 	Total *float64 `json:"total"`
 }
 type monitorReading struct {
+	Cores     *int          `json:"cpu_cores"`
 	SampledAt int64         `json:"sampled_at"`
 	CPU       *float64      `json:"cpu_percent"`
 	Memory    *monitorBytes `json:"memory"`
@@ -57,6 +58,9 @@ func decodeMonitor(data []byte, now time.Time) *monitorReading {
 	var r monitorReading
 	if json.Unmarshal(data, &r) != nil || !r.fresh(now) {
 		return nil
+	}
+	if r.Cores != nil && (*r.Cores < 1 || *r.Cores > 65536) {
+		r.Cores = nil
 	}
 	r.CPU = monitorNumber(r.CPU, 100)
 	r.Memory = monitorTotals(r.Memory)

@@ -142,6 +142,8 @@ func financialResponse(w http.ResponseWriter, err error) {
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, errConflict), errors.Is(err, errFunds), errors.Is(err, errCapacityFull):
 		http.Error(w, "financial operation conflicts with current state", 409)
+	case errors.Is(err, errStopped):
+		http.Error(w, "temporarily unavailable: emergency stop", 503)
 	case errors.Is(err, errCapacityUnavailable):
 		http.Error(w, "capacity data unavailable", 503)
 	case errors.Is(err, errInvalid):

@@ -35,7 +35,7 @@ type schemaVersion struct {
 }
 
 var supportedSchemas = map[string][]string{
-	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema, telegramShopSchema, freeKeyShopSchema, telegramOperationsShopSchema, serverGroupsShopSchema, capacityShopSchema, allocationShopSchema, allocationControlsShopSchema, capacityAlertsShopSchema, keyRetentionShopSchema, cleanupReviewShopSchema, groupPlansShopSchema, automationShopSchema, automationShopSchema, panelSyncShopSchema, transferReviewShopSchema},
+	"shop.sqlite3":  {pythonShopSchema, pythonShopSchema, financeShopSchema, provisioningShopSchema, panelShopSchema, provisioningTargetShopSchema, panelMonitoringShopSchema, panelAlertShopSchema, telegramShopSchema, freeKeyShopSchema, telegramOperationsShopSchema, serverGroupsShopSchema, capacityShopSchema, allocationShopSchema, allocationControlsShopSchema, capacityAlertsShopSchema, keyRetentionShopSchema, cleanupReviewShopSchema, groupPlansShopSchema, automationShopSchema, automationShopSchema, panelSyncShopSchema, transferReviewShopSchema, "82c95d92dd393a83f0925791728467a0873196964b094965a351ac878cd99270"},
 	"admin.sqlite3": {pythonAdminSchema, pythonAdminSchema},
 }
 
@@ -137,7 +137,9 @@ func advanceStagedPair(ctx context.Context, stage string, from, target map[strin
 		if err != nil {
 			return err
 		}
-		if target[name].version == 22 {
+		if target[name].version == 23 {
+			err = migrateHealth(ctx, db)
+		} else if target[name].version == 22 {
 			err = migrateTransferReviews(ctx, db)
 		} else if target[name].version == 21 {
 			err = migratePanelSync(ctx, db)

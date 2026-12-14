@@ -75,6 +75,9 @@ func (s financeStore) processRenewalInternal(ctx context.Context, token string, 
 		if op.State != "pending" {
 			return errConflict
 		}
+		if err := emergencyGuard(ctx, s.shop, op.Panel); err != nil {
+			return err
+		}
 		before, err := remote.Read(ctx, op)
 		if err != nil {
 			return err
@@ -94,6 +97,11 @@ func (s financeStore) processRenewalInternal(ctx context.Context, token string, 
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	var actor, telegram int64
 	err = financeTransaction(ctx, s.shop, func(c *sql.Conn) error {
+		if !reconcile {
+			if err := emergencyGuard(ctx, c, op.Panel); err != nil {
+				return err
+			}
+		}
 		var err error
 		if automation != nil {
 			actor, telegram = 0, 0

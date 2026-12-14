@@ -15,6 +15,13 @@ func preparePanelSyncAfterRestore(ctx context.Context, stage string, now time.Ti
 		return err
 	}
 	defer db.Close()
+	if err := invalidateHealth(ctx, db); err != nil {
+		return err
+	}
+	// Retain historical notices without replaying obsolete incidents.
+	if _, err := db.ExecContext(ctx, `UPDATE go_notification_outbox SET next_attempt_at='9999-12-31' WHERE id LIKE 'health:%' AND delivered_at IS NULL`); err != nil {
+		return err
+	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	return financeTransaction(ctx, db, func(c *sql.Conn) error {
 		if _, err := c.ExecContext(ctx, `UPDATE go_panel_sync_observations SET complete=0`); err != nil {

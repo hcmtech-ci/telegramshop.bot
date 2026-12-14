@@ -205,6 +205,9 @@ func (s financeStore) reserveManualIssue(ctx context.Context, token string, issu
 			quote.PanelID, quote.Inbound = selectedPanel, selectedInbound
 		}
 		var enabled int
+		if stopErr := emergencyGuard(ctx, c, quote.PanelID); stopErr != nil {
+			return stopErr
+		}
 		if err := c.QueryRowContext(ctx, `SELECT enabled FROM panels WHERE id=?`, quote.PanelID).Scan(&enabled); err != nil || enabled != 1 {
 			return errInvalid
 		}

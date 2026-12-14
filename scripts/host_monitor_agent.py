@@ -141,6 +141,7 @@ def sample(stop, interface, panel_unit, xray_unit):
         # Timestamp counter collection, not completion of potentially slow service probes.
         reading = {
             "sampled_at": int(time.time()),
+            "cpu_cores": os.cpu_count(),
             "cpu_percent": cpu_percent(previous_cpu, current_cpu),
             "memory": read_value(memory_bytes),
             "disk": read_value(disk_bytes),

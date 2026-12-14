@@ -515,6 +515,20 @@ func reserveCapacityTx(ctx context.Context, c *sql.Conn, remote remotePanelCapac
 	if err != nil {
 		return errCapacityUnavailable
 	}
+	if err = checkCapacityLimits(ctx, c, remote, inboundID, usage); err != nil {
+		return err
+	}
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	if resumeReleased {
+		_, err := c.ExecContext(ctx, `UPDATE capacity_reservations SET state='reserved',updated_at=? WHERE operation_id=? AND state='released'`, stamp, operationID)
+		return err
+	}
+	_, err = c.ExecContext(ctx, `INSERT INTO capacity_reservations(operation_id,panel_id,inbound_id,client_id,client_email,state,created_at,updated_at)
+		VALUES(?,?,?,?,?,'reserved',?,?)`, operationID, remote.PanelID, inboundID, clientID, clientEmail, stamp, stamp)
+	return err
+}
+
+func checkCapacityLimits(ctx context.Context, c *sql.Conn, remote remotePanelCapacity, inboundID int64, usage capacityUsage) error {
 	var panelDefault, inboundDefault, panelLimit int
 	if err := c.QueryRowContext(ctx, `SELECT max_panel_clients,max_inbound_clients FROM capacity_defaults WHERE id=1`).Scan(&panelDefault, &inboundDefault); err != nil {
 		return err
@@ -545,14 +559,7 @@ func reserveCapacityTx(ctx context.Context, c *sql.Conn, remote remotePanelCapac
 	if panelUsed >= effectivePanelLimit || panelUsed >= panelLimit || inboundUsed >= inboundLimit {
 		return errCapacityFull
 	}
-	stamp := now.UTC().Format(time.RFC3339Nano)
-	if resumeReleased {
-		_, err := c.ExecContext(ctx, `UPDATE capacity_reservations SET state='reserved',updated_at=? WHERE operation_id=? AND state='released'`, stamp, operationID)
-		return err
-	}
-	_, err = c.ExecContext(ctx, `INSERT INTO capacity_reservations(operation_id,panel_id,inbound_id,client_id,client_email,state,created_at,updated_at)
-		VALUES(?,?,?,?,?,'reserved',?,?)`, operationID, remote.PanelID, inboundID, clientID, clientEmail, stamp, stamp)
-	return err
+	return nil
 }
 
 var errCapacityFull = errors.New("configured panel or inbound capacity is full")

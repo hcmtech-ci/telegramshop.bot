@@ -32,6 +32,7 @@ type panelMonitoringConfig struct {
 	id                           int64
 	name                         string
 	interval, failures, cooldown int
+	policy                       *healthPolicy
 	cpu, memory, disk            float64
 	alerts                       bool
 }
@@ -39,10 +40,18 @@ type panelMonitoringConfig struct {
 type pollResult struct {
 	config                  panelMonitoringConfig
 	metrics, panelReachable bool
+	sample                  healthSample
 	reading                 *monitorReading
 }
 
 func (w monitoringWorker) configs(ctx context.Context) ([]panelMonitoringConfig, error) {
+	var v int
+	if err := w.shop.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+		return nil, err
+	}
+	if v >= 23 {
+		return w.healthJobs(ctx)
+	}
 	rows, err := w.shop.QueryContext(ctx, `SELECT p.id,coalesce(p.name,''),m.poll_interval_sec,m.failure_threshold,
  m.cooldown_minutes,m.cpu_limit,m.memory_limit,m.disk_limit,m.alerts_enabled
  FROM panel_monitoring m JOIN panels p ON p.id=m.panel_id WHERE p.enabled=1 ORDER BY p.id`)
@@ -67,6 +76,9 @@ func (w monitoringWorker) configs(ctx context.Context) ([]panelMonitoringConfig,
 }
 
 func (w monitoringWorker) poll(ctx context.Context, c panelMonitoringConfig) pollResult {
+	if c.policy != nil {
+		return w.probe(ctx, c)
+	}
 	result := pollResult{config: c}
 	pollCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -117,7 +129,7 @@ func (w monitoringWorker) run(ctx context.Context) {
 	for {
 		select {
 		case result := <-results:
-			inflight[result.config.id] = false
+			delete(inflight, result.config.id)
 			w.evaluate(ctx, result)
 		case <-ticker.C:
 			configs, err := w.configs(ctx)
@@ -125,6 +137,11 @@ func (w monitoringWorker) run(ctx context.Context) {
 				continue
 			}
 			now := w.now()
+			for id, deadline := range next {
+				if !now.Before(deadline) {
+					delete(next, id)
+				}
+			}
 			for _, c := range configs {
 				if inflight[c.id] || now.Before(next[c.id]) {
 					continue
@@ -152,6 +169,12 @@ func (w monitoringWorker) run(ctx context.Context) {
 }
 
 func (w monitoringWorker) evaluate(ctx context.Context, r pollResult) {
+	if r.config.policy != nil {
+		if ctx.Err() == nil {
+			_ = w.recordHealth(ctx, r)
+		}
+		return
+	}
 	if !r.config.alerts {
 		return
 	}
@@ -281,6 +304,10 @@ func (w monitoringWorker) drainOutbox(ctx context.Context, now time.Time) {
 	}
 	_ = rows.Close()
 	for _, n := range items {
+		if strings.HasPrefix(n.id, "health:") && n.attempts >= 6 {
+			_, _ = w.shop.ExecContext(ctx, "UPDATE go_notification_outbox SET next_attempt_at=\x279999-12-31\x27 WHERE id=?", n.id)
+			continue
+		}
 		allowed, err := w.notificationRecipientActive(ctx, n.recipient, n.kind)
 		if err != nil {
 			continue
@@ -333,6 +360,13 @@ func (w monitoringWorker) notificationRecipientActive(ctx context.Context, recip
 		return false, nil
 	}
 	var allowed int
+	if kind == "health_panels" {
+		ok, e := w.notificationRecipientActive(ctx, recipient, "telegram_admin:panels")
+		if !ok || e != nil {
+			return false, e
+		}
+		return w.notificationRecipientActive(ctx, recipient, "telegram_admin:monitoring")
+	}
 	if strings.HasPrefix(kind, "telegram_admin:") {
 		permission := strings.TrimPrefix(kind, "telegram_admin:")
 		if !knownAdminPermission(permission) {

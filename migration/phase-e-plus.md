@@ -885,3 +885,26 @@ Administrative mode is configuration. enabled=false identifies a disabled panel.
 - The requested local E+09 checkpoint is now `7b80e5978104501d5cfd926ab86d66cb126d359c` (`Complete Phase E+09: Safe read-only transfer review`) on `redesign/go-core-v2`; the working tree was clean immediately after commit. Only the ten reviewed source/documentation paths were committed. Final `git diff HEAD^ HEAD --check` passes.
 - After copying the result logs and Go-source hash manifest locally, removed all E+09-only source archives, extracted source, dependencies, and synthetic fixtures from the temporary VPS and verified those exact paths are absent. Retained evidence locally at `C:\Users\heinh\Documents\Codex\work-go-phase-e\logs\e09-final3-20261214\results`.
 - Exact next action: verify the amended checkpoint and clean status after this final progress note. E+09 is complete only under the revised read-only scope; transfer execution remains unavailable. Wait for explicit Owner approval before E+10. Do not push, merge, deploy, or publish.
+
+### E+10 — Server Health Monitoring & Emergency Stop — 2026-12-14
+
+- Verified clean 1943739 on redesign/go-core-v2. Added v23 health telemetry and emergency event schema, registered fingerprint from synthetic migration. Initial fingerprint discovery deliberately rejected the unregistered schema. Added transactional allocation, checkout, free key, manual and renewal guards, automation pause and optional agent core count. Working files include health_schema.go, health_test.go and corresponding service/registry wiring.
+- Wired monitoring_worker, health.go and health_http.go, protected routes and v23 freshness invalidation. Initial Linux full suite 48.292s before new tests. First focused run failed only because the absent-host test overlooked the independent api_up=0 observation. Assert this explicitly and require no other metrics. Added health_finance_test.go and encrypted restore cases, including rejection of restores clearing live restrictions in restore.go. Next verify probes, dispatch and Linux acceptance. Collect logs before removing isolated test files.
+- Preserved existing agent configuration on migration. The fixture includes an enabled 20-second agent, so the disabled scheduler test now checks that import first, disables monitoring and checks zero jobs. Added monitoring permission checks on reads, writes and queued admin alerts. Added replay watermark, pre-LIMIT filtering of stopped renewals and health_probe_test.go with TLS mocks and compensation checks. First Linux run passed focused ×3 (17.393s), restore (12.068s), full (51.483s), targeted race (25.940s), vet, format and all 137 fingerprints. Python synthetic network rate, reset and interface-change checks passed.
+- Review identified a held-reservation gap after release. Added health_release.go and shared the capacity.go limits check across new reservations and retained dispatch in provisioning.go and free_keys.go. Blocked automatic recreation on ambiguous 404 after stop history in xui_provision.go. Added revision, over-capacity and retained-hold regression cases. Updated README and [Phase F dashboard, migration and control contract](phase-e10-api-contract.md). Next verify final Linux delta FC9DBF0D, retrieve logs, compare fingerprints, remove temporary artifacts and check staged changes.
+
+#### E+10 final local acceptance
+
+Linux amd64 Go 1.26.8, GOMAXPROCS=1, isolated Python SHOP_PHASE_B_DIR and SHOP_FIXTURE_DIR, synthetic services only. Final delta SHA-256 fc9dbf0d7dfcadf57572cabacacefd92333e6a2448ea01232b769e6ca7e9641e. No skips or failures recorded.
+
+| Check | Result |
+| --- | --- |
+| `go test -p 1 -run "^Test(Health\|Emergency\|MonitoringPoller)" -count=3 -v -timeout=15m` | PASS 17.454s |
+| `go test -p 1 -run "Restore\|VersionAwareArchives\|Migration\|Recovery" -count=1 -v -timeout=15m` | PASS 11.834s |
+| `go test -p 1 ./... -count=1 -timeout=30m -v` | PASS 51.670s, 52.37s wall, peak 580280 KiB |
+| `go test -race -p 1 -run "^Test(Emergency\|HealthProbe\|MonitoringPoller)" -count=1 -timeout=15m` | PASS 28.001s, peak 662900 KiB |
+| `go vet ./...`, `gofmt -l *.go` | PASS, no formatting output |
+
+Mock TLS success 2.46–5.60 ms, one status request per probe, two scheduler workers. Optional agent adds one read. Synthetic detailed samples averaged 683.2 JSON bytes or about 0.94 MiB per panel per 24h at 60 seconds before indexes, aggregates and audit. Test RSS is not production sizing. Local results archive SHA-256 8594533744929cb9804c850c0494993509ee6236659a08231e93476d2c070a2c. All 137 Go files and agent matched. Temporary VPS directory removal verified.
+
+Resume at the local E+10 checkpoint. No E+11 authorization. Preserve independent security review, full race detection, power-loss durability, production benchmarks and live Telegram/3X-UI checks as release gates. Remote transfer execution, automatic deletion and recurring purchase remain excluded. External writes can race local capacity checks. Stops cannot recall authorized work or guarantee VPN uptime.

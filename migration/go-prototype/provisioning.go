@@ -205,6 +205,9 @@ func (s financeStore) checkoutWithTarget(ctx context.Context, customer, plan, qu
 		_ = c.QueryRowContext(ctx, `SELECT coalesce(name,'') FROM users WHERE id=?`, customer).Scan(&customerName)
 		email := assignedClientEmail(customerName, customer, hashText(id))
 		subID := "s" + hashText(id)[:31]
+		if stopErr := emergencyGuard(ctx, c, panel); stopErr != nil {
+			return stopErr
+		}
 		order, err = writeCheckoutOrder(ctx, c, customer, plan, quotedMMK, id, stamp)
 		if err != nil {
 			return err
@@ -263,6 +266,7 @@ func (s financeStore) processProvision(ctx context.Context, token string, order,
 }
 
 func (s financeStore) processProvisionInternal(ctx context.Context, token string, order, panel, inbound int64, reconcile bool, remote provisionRemote, now time.Time, telegramActor ...int64) error {
+	var release releaseCheck
 	if order < 1 || remote == nil || (!reconcile && (panel < 1 || inbound < 1)) {
 		return errInvalid
 	}
@@ -287,6 +291,10 @@ func (s financeStore) processProvisionInternal(ctx context.Context, token string
 		if err == nil {
 			if heldPanel != targetPanel || heldInbound != targetInbound || heldClient != clientID || heldState == "released" {
 				return errConflict
+			}
+			release, err = s.capacity.afterRelease(ctx, targetPanel)
+			if err != nil {
+				return err
 			}
 		} else if errors.Is(err, sql.ErrNoRows) {
 			remote, readErr := s.capacity.remote(ctx, targetPanel)
@@ -377,6 +385,9 @@ func (s financeStore) processProvisionInternal(ctx context.Context, token string
 			if err := c.QueryRowContext(ctx, `SELECT enabled FROM panels WHERE id=?`, panel).Scan(&enabled); err != nil || enabled != 1 {
 				return errInvalid
 			}
+			if stopErr := emergencyGuard(ctx, c, panel); stopErr != nil {
+				return stopErr
+			}
 			op.PanelID, op.InboundID = panel, inbound
 		}
 		if s.capacity != nil && !reconcile {
@@ -388,6 +399,9 @@ func (s financeStore) processProvisionInternal(ctx context.Context, token string
 				heldPanel, heldInbound, heldClient, heldState, err := capacityReservationState(ctx, c, op.ID)
 				if err != nil || heldPanel != op.PanelID || heldInbound != op.InboundID || heldClient != op.ClientID || heldState == "released" {
 					return errCapacityUnavailable
+				}
+				if err := release.verify(ctx, c, op); err != nil {
+					return err
 				}
 			}
 		}

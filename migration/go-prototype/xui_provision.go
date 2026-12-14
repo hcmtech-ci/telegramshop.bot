@@ -54,6 +54,14 @@ func (p xuiProvision) Reconcile(ctx context.Context, op provisionOperation) (pro
 		return remoteUnknown, issuedClient{}
 	}
 	if result == remoteFailed {
+		if p.panels.db != nil {
+			// Across stop boundaries keep uncertain work read-only. A missing
+			// email alone cannot authorize a fresh create after release.
+			rev, err := emergencyRevision(ctx, p.panels.db, op.PanelID)
+			if err != nil || rev != 0 {
+				return remoteUnknown, issuedClient{}
+			}
+		}
 		// A confirmed 404 is absence. Retrying with the same persisted email,
 		// UUID, and subscription ID is idempotent at the upstream's unique-email
 		// boundary; any racing create is reconciled by the following readback.

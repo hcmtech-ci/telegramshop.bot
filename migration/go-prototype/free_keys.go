@@ -256,6 +256,9 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 		if expires < 1 {
 			return errInvalid
 		}
+		if stopErr := emergencyGuard(ctx, c, panel); stopErr != nil {
+			return stopErr
+		}
 		changed, err := c.ExecContext(ctx, `UPDATE redeem_codes SET used_by=?,used_at=?,use_count=use_count+1
  WHERE code=? AND is_active=1 AND used_by IS NULL AND use_count<usage_limit`, customer, stamp, code)
 		if err != nil {
@@ -320,7 +323,25 @@ func (b goTelegramBot) redeemCode(ctx context.Context, customer int64, raw strin
 	if provider == nil {
 		return errInvalid
 	}
+	var release releaseCheck
+	if !reconcile && op.State != "unknown" && b.capacity != nil {
+		check, e := b.capacity.afterRelease(ctx, op.PanelID)
+		if e != nil {
+			return e
+		}
+		release = check
+	}
 	claimErr := financeTransaction(ctx, b.shop, func(c *sql.Conn) error {
+		if !reconcile && op.State != "unknown" {
+			if err := emergencyGuard(ctx, c, op.PanelID); err != nil {
+				return err
+			}
+			if b.capacity != nil {
+				if e := release.verify(ctx, c, op); e != nil {
+					return e
+				}
+			}
+		}
 		result, err := c.ExecContext(ctx, "UPDATE go_free_key_operations SET state='working',updated_at=? WHERE operation_id=? AND state=?", stamp, op.ID, op.State)
 		if err != nil {
 			return err

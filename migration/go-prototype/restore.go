@@ -189,6 +189,18 @@ func restoreTransaction(ctx context.Context, live, key, token string, expected m
 		return err
 	}
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	if !exact && livePair["shop.sqlite3"].version >= 23 {
+		// A normal restore must never implicitly release a live restriction.
+		var removed bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.emergency_events e
+ WHERE e.active=1 AND e.id=(SELECT max(id) FROM main.emergency_events WHERE scope=e.scope)
+ AND coalesce((SELECT active FROM incoming_shop.emergency_events WHERE scope=e.scope ORDER BY id DESC LIMIT 1),0)=0)`).Scan(&removed); err != nil {
+			return err
+		}
+		if removed {
+			return errStopped
+		}
+	}
 	if beforeWrite != nil {
 		if err := beforeWrite(conn); err != nil {
 			return err

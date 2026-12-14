@@ -43,7 +43,9 @@ The Python application is the current supported product baseline. Its source inc
 
 The Go backend and Telegram Bot are an opt-in migration prototype in `migration/go-prototype`. Phase E adds Go Telegram functionality over the compatible SQLite schema. It is not yet feature parity and must not be run concurrently with the Python polling bot using the same token. The Admin Web UI, complete Mini App parity, automatic panel allocation, production installer/update system for Go, and a production cutover are not implemented as Go migration deliverables.
 
-**Current migration phase:** Phase E+09, **Safe Server Transfer & Migration**, is locally checkpointed under its Owner-approved read-only scope on `redesign/go-core-v2` (schema v22). Read-only transfer preview, local review history, and evidence-based remote reconciliation APIs are implemented; remote transfer execution remains explicitly unavailable with the official unmodified 3X-UI API. E+08 remains locally checkpointed and is not approved for production cutover. E+07 is the previous completed phase under its Owner-approved revised scope.
+**Current migration phase** is E+10, Server Health Monitoring & Emergency Stop, on `redesign/go-core-v2` (shop schema v23). The [dashboard and migration contract](migration/phase-e10-api-contract.md) covers opt-in monitoring, the existing authenticated host agent, historical samples, alerts and emergency restrictions. New installations start with monitoring off. Existing configured agents migrate once. Monitoring remains independent of issuance authorization.
+
+Owner can stop all new key issuance. Authorized administrators can stop individual panels. A stop blocks affected new purchases and renewal execution before debit. Wallet top-ups remain available. A stop leaves existing clients alone and cannot cancel an already authorized network request. Pending outcomes require reconciliation. Only an authorized explicit release lifts the restriction. E+09 transfer execution remains unavailable. Automatic key deletion and recurring purchases remain excluded.
 
 ### Status labels
 
@@ -104,7 +106,7 @@ Before any release or migration, Linux verification remains mandatory for restor
 
 1. Phase E+08 is locally checkpointed; see [`migration/phase-e-plus.md`](migration/phase-e-plus.md) and the [Phase F API contract](migration/phase-e08-api-contract.md).
 2. E+09 revised read-only scope is locally checkpointed; see [`migration/phase-e-plus.md`](migration/phase-e-plus.md) and [`migration/phase-e09-api-contract.md`](migration/phase-e09-api-contract.md). Keep remote execution disabled unless the required server-side conditional mutation and authoritative cutover guarantees are independently verified.
-3. Complete independent audit, Linux restore, race, power-loss, performance, and staging interoperability gates before production release.
+3. E+10 passed synthetic Linux monitoring, financial concurrency, encrypted restore and focused race checks. Complete independent audit, full race, power-loss, performance, and staging interoperability gates before production release.
 4. Keep Admin Web UI parity, Mini App parity, and production installer/update work planned until their phases are approved and verified.
 
 This README describes the development repository, not a production release promise.

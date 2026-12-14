@@ -232,7 +232,10 @@ func runApplication() error {
 		if err := migratePanelSync(ctx, shop); err != nil {
 			return err
 		}
-		if err := migrateTransferReviews(ctx, shop); err != nil {
+		if err := migrateHealth(ctx, shop); err != nil {
+			return err
+		}
+		if err := invalidateHealth(ctx, shop); err != nil {
 			return err
 		}
 		if err := recoverInterruptedPanelSync(ctx, shop, time.Now().UTC()); err != nil {

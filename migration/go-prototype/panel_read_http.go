@@ -85,7 +85,7 @@ func mountPanels(mux *http.ServeMux, security securityStore, store panelStore, c
 				return
 			}
 			actor, err := security.session(r.Context(), cookie.Value, clock())
-			if err != nil || !actor.allows("panels") {
+			if err != nil || !actor.allows("panels") || strings.Contains(path, " /api/health") && !actor.allows("monitoring") {
 				http.Error(w, "permission denied", 403)
 				return
 			}
@@ -297,6 +297,7 @@ func mountPanels(mux *http.ServeMux, security securityStore, store panelStore, c
 	})
 	mountPanelClientRoutes(register, security, store, cache, clock)
 	mountTransferRoutes(register, store.db, security, store, cache, capacity, clock)
+	mountHealth(register, store.db, security, clock)
 	register("GET /api/panels/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {

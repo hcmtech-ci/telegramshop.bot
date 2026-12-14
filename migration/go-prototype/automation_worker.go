@@ -95,9 +95,13 @@ func (w automationWorker) poll(ctx context.Context, now time.Time) error {
 	if err := w.shop.QueryRowContext(ctx, `SELECT enabled,renewal_enabled FROM go_automation_policy WHERE id=1`).Scan(&enabled, &renewals); err != nil || enabled != 1 {
 		return err
 	}
+	filter, err := w.eligibleAutomation(ctx)
+	if err != nil {
+		return err
+	}
 	rows, err := w.shop.QueryContext(ctx, `SELECT m.id FROM go_automation_mandates m JOIN go_automation_policy p ON p.id=1
 		WHERE p.enabled=1 AND p.renewal_enabled=1 AND m.kind='renewal'
-		AND m.state='active' AND m.next_eligible_at<=? ORDER BY m.next_eligible_at,m.id LIMIT 20`, automationNow(now))
+		AND m.state='active' AND m.next_eligible_at<=? `+filter+` ORDER BY m.next_eligible_at,m.id LIMIT 20`, automationNow(now))
 	if err != nil {
 		return err
 	}
@@ -133,10 +137,26 @@ func (w automationWorker) poll(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+// Filter before LIMIT to avoid paused mandates starving unaffected panels.
+// The transaction guard remains authoritative.
+func (w automationWorker) eligibleAutomation(ctx context.Context) (string, error) {
+	var version int
+	if err := w.shop.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version < 23 {
+		return "", err
+	}
+	return ` AND coalesce((SELECT active FROM emergency_events WHERE scope=0 ORDER BY id DESC LIMIT 1),0)=0
+ AND coalesce((SELECT active FROM emergency_events WHERE scope=CASE WHEN m.key_kind='f'
+ THEN (SELECT panel_id FROM free_keys WHERE id=m.key_id) ELSE (SELECT panel_id FROM orders WHERE id=m.key_id) END ORDER BY id DESC LIMIT 1),0)=0`, nil
+}
+
 func (w automationWorker) resumeClaims(ctx context.Context, now time.Time) error {
-	rows, err := w.shop.QueryContext(ctx, `SELECT id,state FROM go_automation_executions
-		WHERE kind='renewal' AND (state='claimed' OR (state='failed' AND next_attempt_at IS NOT NULL AND next_attempt_at<=?))
-		ORDER BY claimed_at,id LIMIT 20`, automationNow(now))
+	filter, err := w.eligibleAutomation(ctx)
+	if err != nil {
+		return err
+	}
+	rows, err := w.shop.QueryContext(ctx, `SELECT e.id,e.state FROM go_automation_executions e JOIN go_automation_mandates m ON m.id=e.mandate_id
+		WHERE e.kind='renewal' AND (e.state='claimed' OR (e.state='failed' AND e.next_attempt_at IS NOT NULL AND e.next_attempt_at<=?))
+		`+filter+` ORDER BY e.claimed_at,e.id LIMIT 20`, automationNow(now))
 	if err != nil {
 		return err
 	}
@@ -227,6 +247,13 @@ func (w automationWorker) claimRetry(ctx context.Context, id string, now time.Ti
 			kind != "renewal" || renewalEnabled != 1 {
 			return errConflict
 		}
+		retry := automationClaim{Customer: customer}
+		if err := c.QueryRowContext(ctx, "SELECT key_kind,key_id FROM go_automation_mandates WHERE id=?", mandate).Scan(&retry.KeyKind, &retry.KeyID); err != nil {
+			return err
+		}
+		if err := automationGuard(ctx, c, retry); err != nil {
+			return err
+		}
 		var currentPlanRevision, price, days, devices, group int64
 		var quota, groupState string
 		var active int
@@ -277,6 +304,9 @@ func (w automationWorker) claim(ctx context.Context, id string, now time.Time) (
 		err := c.QueryRowContext(ctx, `SELECT id,customer_id,kind,key_kind,key_id,group_id,group_plan_id,plan_revision,approved_price_mmk,quota_gb,validity_days,device_limit,trigger_kind,data_policy,time_policy,frequency_minutes,trigger_value,max_per_execution_mmk,spending_limit_mmk,max_executions,notification_enabled,consent_text_hash,consented_at,next_eligible_at,revision FROM go_automation_mandates WHERE id=? AND kind='renewal' AND state='active' AND next_eligible_at<=?`, id, stamp).
 			Scan(&result.MandateID, &result.Customer, &result.Kind, &result.KeyKind, &result.KeyID, &result.GroupID, &result.GroupPlanID, &result.PlanRevision, &result.Price, &result.Quota, &result.Days, &result.Devices, &result.TriggerKind, &result.DataPolicy, &result.TimePolicy, &result.Frequency, &result.TriggerValue, &result.MaxPerExecution, &result.SpendingLimit, &result.MaxExecutions, &notificationEnabled, &result.ConsentHash, &result.ConsentedAt, &result.NextEligible, &result.MandateRevision)
 		if err != nil {
+			return err
+		}
+		if err := automationGuard(ctx, c, result); err != nil {
 			return err
 		}
 		result.NotificationEnabled = notificationEnabled == 1
@@ -389,6 +419,9 @@ func automationReasonLabel(code string) string {
 }
 
 func (w automationWorker) executeRenewal(ctx context.Context, m automationClaim, now time.Time) {
+	if automationGuard(ctx, w.shop, m) != nil {
+		return
+	}
 	if w.financeRenewal() == nil {
 		_ = w.finishFailure(ctx, m, "renewal_service_unavailable", false, now)
 		return
@@ -454,6 +487,9 @@ func (w automationWorker) executeRenewal(ctx context.Context, m automationClaim,
 	}
 	m.RenewalID = renewalID
 	err = w.finance.processAutomatedRenewal(ctx, m, renewalID, w.financeRenewal(), now)
+	if errors.Is(err, errStopped) {
+		return
+	}
 	var state string
 	stateErr := w.shop.QueryRowContext(ctx, `SELECT status FROM key_renewals WHERE id=? AND user_id=?`, renewalID, m.Customer).Scan(&state)
 	if stateErr != nil {

@@ -41,6 +41,12 @@ func acceptsNewAllocation(ctx context.Context, db schemaReader, panel, inbound i
 	if version < 14 {
 		return true, nil
 	}
+	if err := emergencyGuard(ctx, db, panel); err != nil {
+		if err == errStopped {
+			return false, nil
+		}
+		return false, err
+	}
 	var allowed bool
 	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM panels p
 		WHERE p.id=? AND p.enabled=1
