@@ -75,7 +75,7 @@ func (cache *panelReadCache) get(ctx context.Context, store panelStore, id int64
 	return client, nil
 }
 
-func mountPanels(mux *http.ServeMux, security securityStore, store panelStore, cache *panelReadCache, monitors *monitorReads, clock func() time.Time, origin string) {
+func mountPanels(mux *http.ServeMux, security securityStore, store panelStore, cache *panelReadCache, monitors *monitorReads, capacity *capacityService, clock func() time.Time, origin string) {
 	register := func(path string, handler http.HandlerFunc) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -296,6 +296,7 @@ func mountPanels(mux *http.ServeMux, security securityStore, store panelStore, c
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mountPanelClientRoutes(register, security, store, cache, clock)
+	mountTransferRoutes(register, store.db, security, store, cache, capacity, clock)
 	register("GET /api/panels/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {

@@ -156,7 +156,7 @@ func applicationRouter(store securityStore, config appConfig, clock func() time.
 			renewal = xuiRenewal{panels, cache}
 		}
 		mountFinance(mux, finance, config.origin, clock, provision, renewal)
-		mountPanels(mux, store, panels, cache, monitors, clock, config.origin)
+		mountPanels(mux, store, panels, cache, monitors, finance.capacity, clock, config.origin)
 		mountServerGroups(mux, store, config.finance, clock, config.origin)
 		mountGroupPlans(mux, store, config.finance, clock, config.origin)
 		mountAutomationAdmin(mux, store, config.finance, clock, config.origin)
@@ -230,6 +230,9 @@ func runApplication() error {
 			}
 		}
 		if err := migratePanelSync(ctx, shop); err != nil {
+			return err
+		}
+		if err := migrateTransferReviews(ctx, shop); err != nil {
 			return err
 		}
 		if err := recoverInterruptedPanelSync(ctx, shop, time.Now().UTC()); err != nil {
