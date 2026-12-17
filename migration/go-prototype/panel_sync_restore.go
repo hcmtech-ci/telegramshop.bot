@@ -19,7 +19,7 @@ func preparePanelSyncAfterRestore(ctx context.Context, stage string, now time.Ti
 		return err
 	}
 	// Retain historical notices without replaying obsolete incidents.
-	if _, err := db.ExecContext(ctx, `UPDATE go_notification_outbox SET next_attempt_at='9999-12-31' WHERE id LIKE 'health:%' AND delivered_at IS NULL`); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE go_notification_outbox SET next_attempt_at='9999-12-31' WHERE (id LIKE 'health:%' OR kind='recovery_owner') AND delivered_at IS NULL`); err != nil {
 		return err
 	}
 	stamp := now.UTC().Format(time.RFC3339Nano)

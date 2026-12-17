@@ -77,6 +77,24 @@ func walletBalance(ctx context.Context, shop *sql.DB, customer int64) (int64, er
 	return balance, err
 }
 
+// verifyRefundDebit ties compensation to the original immutable ledger entry.
+// Manual reservations store a positive action amount, while their ledger delta is negative.
+func verifyRefundDebit(ctx context.Context, c *sql.Conn, operation string, target, customer, amount int64, renewal bool) error {
+	var proven bool
+	err := c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_financial_actions a JOIN ledger l ON l.id=a.ledger_id
+	WHERE a.id=? AND a.target_id=? AND l.user_id=? AND l.delta=-? AND
+	((? AND a.kind='renewal-reservation' AND a.amount_mmk=l.delta) OR
+	(NOT ? AND ((a.kind='reservation' AND a.amount_mmk=l.delta) OR
+	(a.kind='manual_reservation' AND a.amount_mmk=-l.delta)))))`, operation, target, customer, amount, renewal, renewal).Scan(&proven)
+	if err != nil {
+		return err
+	}
+	if !proven || amount <= 0 {
+		return errConflict
+	}
+	return nil
+}
+
 func changeWallet(ctx context.Context, c *sql.Conn, customer, delta, telegramAdmin int64, reason, at string) (int64, error) {
 	if delta == 0 || delta == math.MinInt64 {
 		return 0, errInvalid

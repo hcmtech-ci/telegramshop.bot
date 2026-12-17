@@ -97,6 +97,9 @@ func mountFinance(mux *http.ServeMux, store financeStore, origin string, clock f
 			action(w, r, token, id)
 		})
 	}
+	mountRecoveryReads(mux, store, authorize)
+	mountRecoveryReview(mux, store, authorize, clock)
+	mountRecoveryRetry(mux, store, authorize, clock, provision)
 	mountManualFinance(mux, store, clock, provision, authorize)
 	manage("orders", "keys", func(w http.ResponseWriter, r *http.Request, token string, id int64) {
 		switch r.PostForm.Get("decision") {

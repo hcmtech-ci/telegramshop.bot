@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -51,7 +52,30 @@ func (s financeStore) processAutomatedRenewal(ctx context.Context, m automationC
 	return s.processRenewalInternal(ctx, "", id, m.DataPolicy, m.TimePolicy, false, remote, now, &m)
 }
 
+// Suppress concurrent recovery requests in this process. SQLite still owns
+// the durable dispatch and settlement transitions across processes.
+var activeRecovery sync.Map
+
+func claimRecovery(db *sql.DB, kind string, id int64) (func(), bool) {
+	key := struct {
+		db   *sql.DB
+		kind string
+		id   int64
+	}{db, kind, id}
+	if _, busy := activeRecovery.LoadOrStore(key, struct{}{}); busy {
+		return nil, false
+	}
+	return func() { activeRecovery.Delete(key) }, true
+}
+
 func (s financeStore) processRenewalInternal(ctx context.Context, token string, id int64, dataPolicy, timePolicy string, reconcile bool, remote renewalRemote, now time.Time, automation *automationClaim) error {
+	if reconcile {
+		release, ok := claimRecovery(s.shop, "renewal", id)
+		if !ok {
+			return errConflict
+		}
+		defer release()
+	}
 	if id < 1 || remote == nil {
 		return errInvalid
 	}
@@ -212,6 +236,9 @@ func (s financeStore) processRenewalInternal(ctx context.Context, token string, 
 		if result == remoteFailed {
 			state = "refunded"
 			if op.Price > 0 {
+				if err := verifyRefundDebit(finish, c, fmt.Sprintf("renewal:%d", id), id, op.Customer, op.Price, true); err != nil {
+					return err
+				}
 				entry, err := changeWallet(finish, c, op.Customer, op.Price, telegram, "Confirmed renewal failure refund", stamp)
 				if err != nil {
 					return err

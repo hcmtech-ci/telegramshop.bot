@@ -266,6 +266,13 @@ func (s financeStore) processProvision(ctx context.Context, token string, order,
 }
 
 func (s financeStore) processProvisionInternal(ctx context.Context, token string, order, panel, inbound int64, reconcile bool, remote provisionRemote, now time.Time, telegramActor ...int64) error {
+	if reconcile {
+		release, ok := claimRecovery(s.shop, "provision", order)
+		if !ok {
+			return errConflict
+		}
+		defer release()
+	}
 	var release releaseCheck
 	if order < 1 || remote == nil || (!reconcile && (panel < 1 || inbound < 1)) {
 		return errInvalid
@@ -292,12 +299,16 @@ func (s financeStore) processProvisionInternal(ctx context.Context, token string
 			if heldPanel != targetPanel || heldInbound != targetInbound || heldClient != clientID || heldState == "released" {
 				return errConflict
 			}
-			release, err = s.capacity.afterRelease(ctx, targetPanel)
+			retry, _ := ctx.Value(recoveryRetryContextKey{}).(bool)
+			release, err = s.capacity.afterRelease(ctx, targetPanel, retry)
 			if err != nil {
 				return err
 			}
 		} else if errors.Is(err, sql.ErrNoRows) {
 			remote, readErr := s.capacity.remote(ctx, targetPanel)
+			if retry, _ := ctx.Value(recoveryRetryContextKey{}).(bool); retry {
+				now = time.Now()
+			}
 			if readErr != nil || now.Before(remote.ReadAt) || now.Sub(remote.ReadAt) > capacityFreshness {
 				return errCapacityUnavailable
 			}
@@ -347,6 +358,19 @@ func (s financeStore) processProvisionInternal(ctx context.Context, token string
 		}
 		if op.State == "completed" || op.State == "refunded" {
 			return nil
+		}
+		if retry, _ := ctx.Value(recoveryRetryContextKey{}).(bool); retry {
+			account, e := s.security.session(ctx, token, now)
+			if e != nil || !account.allows("keys") || !account.allows("customers") || !account.allows("renewals") {
+				return errPanelAuth
+			}
+			var eligible bool
+			if err := c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND (coalesce(blocked_until,'')='' OR julianday(blocked_until)<=julianday(?)))`, op.Customer, stamp).Scan(&eligible); err != nil {
+				return err
+			}
+			if !eligible {
+				return errConflict
+			}
 		}
 		var quota string
 		if err := c.QueryRowContext(ctx, `SELECT quota_gb,validity_days,device_limit FROM orders WHERE id=?`, order).Scan(&quota, &op.ValidityDays, &op.DeviceLimit); err != nil {
@@ -453,6 +477,9 @@ func (s financeStore) finalizeProvision(ctx context.Context, op provisionOperati
 		case remoteFailed:
 			target, orderStatus = "refunded", "refunded"
 			if amount > 0 {
+				if err := verifyRefundDebit(ctx, c, op.ID, op.OrderID, customer, amount, false); err != nil {
+					return err
+				}
 				entry, err := changeWallet(ctx, c, customer, amount, telegram, "Confirmed provisioning failure refund", stamp)
 				if err != nil {
 					return err
@@ -542,6 +569,24 @@ func (s financeStore) cancelReservedOrder(ctx context.Context, token string, ord
 		}
 		if state != "reserved" || amount <= 0 {
 			return errConflict
+		}
+		// Historical imports may lack a linked debit. Keep those reservations
+		// intact until the original financial evidence can be reconciled.
+		if err := verifyRefundDebit(ctx, c, operation, order, customer, amount, false); err != nil {
+			return err
+		}
+		var hasHolds bool
+		if err := c.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='capacity_reservations' AND type='table')").Scan(&hasHolds); err != nil {
+			return err
+		}
+		if hasHolds {
+			var conflict bool
+			if err := c.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM capacity_reservations WHERE operation_id=? AND state!='reserved')", operation).Scan(&conflict); err != nil {
+				return err
+			}
+			if conflict {
+				return errConflict
+			}
 		}
 		stamp := now.UTC().Format(time.RFC3339Nano)
 		ledger, err := changeWallet(ctx, c, customer, amount, telegram, "Cancelled before provisioning", stamp)

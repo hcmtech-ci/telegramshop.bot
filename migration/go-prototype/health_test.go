@@ -223,6 +223,14 @@ func TestHealthClassification(t *testing.T) {
 }
 
 func TestHealthEncryptedRestore(t *testing.T) {
+	testHealthRecoveryArchives(t, false)
+}
+
+func TestRecoveryEncryptedRestore(t *testing.T) {
+	testHealthRecoveryArchives(t, true)
+}
+
+func testHealthRecoveryArchives(t *testing.T, recovery bool) {
 	ctx := context.Background()
 	for _, current := range []bool{false, true} {
 		source, dir := copyFixture(t)
@@ -243,14 +251,31 @@ func TestHealthEncryptedRestore(t *testing.T) {
 			t.Fatal("fixture unavailable")
 		}
 		db := open(dir)
-		if e = migrateTransferReviews(ctx, db); e != nil {
+		previous, currentMigration := migrateTransferReviews, migrateHealth
+		if recovery {
+			previous, currentMigration = migrateHealth, migrateRecovery
+		}
+		if e = previous(ctx, db); e != nil {
 			t.Fatal(e)
 		}
 		if current {
-			if e = migrateHealth(ctx, db); e != nil {
+			if e = currentMigration(ctx, db); e != nil {
 				t.Fatal(e)
 			}
 			imposeStop(t, db, 7, true)
+			if recovery {
+				if _, e = db.Exec(`INSERT INTO recovery_reviews VALUES('renewal',11,1,'deferred');
+				INSERT INTO recovery_history(kind,ref,revision,actor,request_key,action,reason,before_state,after_state,native_state,at) VALUES('renewal',11,1,1,'fixture','defer','awaiting_panel','open','deferred','recovery',100);
+				INSERT INTO go_notification_outbox(id,recipient_telegram_id,kind,body,created_at) VALUES('review:renewal:11:1',41,'recovery_owner','fixture','fixture')`); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if recovery {
+				if _, e = db.Exec(`INSERT INTO recovery_reviews VALUES('checkout',11,2,'open');
+				INSERT INTO recovery_history(kind,ref,revision,actor,request_key,action,reason,before_state,after_state,native_state,at) VALUES('checkout',11,2,1,'retry-fixture','retry_claim','verified_unstarted','open','open','reserved',101)`); e != nil {
+					t.Fatal(e)
+				}
+			}
 			if _, e = db.Exec(`INSERT INTO health_latest VALUES(7,123,1,'{"At":123,"State":"healthy"}')`); e != nil {
 				t.Fatal(e)
 			}
@@ -270,7 +295,7 @@ func TestHealthEncryptedRestore(t *testing.T) {
 			t.Fatal(e)
 		}
 		db = open(live)
-		if e = migrateHealth(ctx, db); e != nil {
+		if e = currentMigration(ctx, db); e != nil {
 			t.Fatal(e)
 		}
 		db.Close()
@@ -279,6 +304,16 @@ func TestHealthEncryptedRestore(t *testing.T) {
 			t.Fatal(current, e)
 		}
 		db = open(live)
+		if recovery {
+			var reviews, history, quarantined, version int
+			if e = db.QueryRow(`SELECT (SELECT count(*) FROM recovery_reviews WHERE state='deferred'),(SELECT count(*) FROM recovery_history WHERE native_state='recovery'),(SELECT count(*) FROM go_notification_outbox WHERE kind='recovery_owner' AND next_attempt_at='9999-12-31'),user_version FROM pragma_user_version`).Scan(&reviews, &history, &quarantined, &version); e != nil || version != 24 || current != (reviews == 1) || reviews != history || reviews != quarantined {
+				t.Fatal("restore recovery metadata", e, version, reviews, history, quarantined)
+			}
+			var retryClaims int
+			if e = db.QueryRow("SELECT count(*) FROM recovery_history WHERE action='retry_claim' AND reason='verified_unstarted' AND at=101").Scan(&retryClaims); e != nil || current != (retryClaims == 1) {
+				t.Fatal("restore retry authorization budget", e, retryClaims)
+			}
+		}
 		sample, valid, e := latestHealth(ctx, db, 7)
 		if e != nil || valid || current != (sample.At == 123) || before != transferBusinessSnapshot(t, db) {
 			t.Fatal("invalid restored snapshot", e)

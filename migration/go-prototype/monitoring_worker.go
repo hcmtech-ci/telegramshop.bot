@@ -304,7 +304,17 @@ func (w monitoringWorker) drainOutbox(ctx context.Context, now time.Time) {
 	}
 	_ = rows.Close()
 	for _, n := range items {
-		if strings.HasPrefix(n.id, "health:") && n.attempts >= 6 {
+		if strings.HasPrefix(n.id, "recovery-event:") {
+			current, e := w.recoveryEventCurrent(ctx, n.id)
+			if e != nil {
+				continue
+			}
+			if !current {
+				_, _ = w.shop.ExecContext(ctx, "UPDATE go_notification_outbox SET next_attempt_at='9999-12-31' WHERE id=? AND delivered_at IS NULL", n.id)
+				continue
+			}
+		}
+		if (strings.HasPrefix(n.id, "health:") || n.kind == "recovery_owner") && n.attempts >= 6 {
 			_, _ = w.shop.ExecContext(ctx, "UPDATE go_notification_outbox SET next_attempt_at=\x279999-12-31\x27 WHERE id=?", n.id)
 			continue
 		}
@@ -342,7 +352,22 @@ func (w monitoringWorker) drainOutbox(ctx context.Context, now time.Time) {
 				continue
 			}
 		}
+		if n.kind == "recovery_owner" {
+			// Persist the attempt before delivery. A lost response or restart
+			// consumes the attempt and cannot reset the backoff or retry budget.
+			delay := jitterPanelSyncDelay(time.Minute<<n.attempts, time.Minute)
+			claim, e := w.shop.ExecContext(ctx, `UPDATE go_notification_outbox SET attempt_count=attempt_count+1,next_attempt_at=? WHERE id=? AND delivered_at IS NULL AND attempt_count=? AND (next_attempt_at='' OR next_attempt_at<=?)`, now.Add(delay).UTC().Format(time.RFC3339Nano), n.id, n.attempts, now.UTC().Format(time.RFC3339Nano))
+			if e != nil {
+				continue
+			}
+			if changed, e := claim.RowsAffected(); e != nil || changed != 1 {
+				continue
+			}
+		}
 		if err := w.send(ctx, w.botToken, n.recipient, n.body); err != nil {
+			if n.kind == "recovery_owner" {
+				continue
+			}
 			delay := time.Second * time.Duration(1<<min(n.attempts, 10))
 			if delay > time.Hour {
 				delay = time.Hour

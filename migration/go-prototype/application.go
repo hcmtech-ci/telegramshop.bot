@@ -232,7 +232,7 @@ func runApplication() error {
 		if err := migratePanelSync(ctx, shop); err != nil {
 			return err
 		}
-		if err := migrateHealth(ctx, shop); err != nil {
+		if err := migrateRecovery(ctx, shop); err != nil {
 			return err
 		}
 		if err := invalidateHealth(ctx, shop); err != nil {
@@ -264,6 +264,7 @@ func runApplication() error {
 		security := securityStore{db, config.key}
 		background := func(ctx context.Context) {
 			go worker.run(ctx)
+			go worker.runRecoveryEvidence(ctx)
 			go worker.pollCapacityAlerts(ctx, config.capacity)
 			if config.syncer != nil {
 				go config.syncer.run(ctx)

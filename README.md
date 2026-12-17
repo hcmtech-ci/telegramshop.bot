@@ -104,6 +104,8 @@ Before any release or migration, Linux verification remains mandatory for restor
 
 ## Development roadmap
 
+The current E+11 working tree introduces shop schema v24 and an administrative Operations Center for issuance, renewal, top-ups, notification deliveries and capacity holds. Reviews have durable history and redacted evidence provenance. Controlled retry requires a proven unstarted order, fresh capacity, current authorization and a durable attempt budget. Its evidence worker performs bounded read-only checks on uncertain operations. Compensation verifies the original linked debit before adjusting a wallet. Recovery notices use the existing outbox; Telegram delivery cannot be guaranteed exactly once. The last accepted checkpoint is E+10 while final E+11 acceptance runs. See the [Operations Center contract](migration/phase-e11-api-contract.md) for supported API calls, permissions and retry limits.
+
 1. Phase E+08 is locally checkpointed; see [`migration/phase-e-plus.md`](migration/phase-e-plus.md) and the [Phase F API contract](migration/phase-e08-api-contract.md).
 2. E+09 revised read-only scope is locally checkpointed; see [`migration/phase-e-plus.md`](migration/phase-e-plus.md) and [`migration/phase-e09-api-contract.md`](migration/phase-e09-api-contract.md). Keep remote execution disabled unless the required server-side conditional mutation and authoritative cutover guarantees are independently verified.
 3. E+10 passed synthetic Linux monitoring, financial concurrency, encrypted restore and focused race checks. Complete independent audit, full race, power-loss, performance, and staging interoperability gates before production release.

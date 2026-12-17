@@ -74,6 +74,7 @@ func TestXUIProvisionSettlesOnlyAfterVerifiedReadback(t *testing.T) {
 		Enabled bool   `json:"enable"`
 	}
 	var stored atomic.Value
+	var hideClient atomic.Bool
 	var additions atomic.Int32
 	var lastPath atomic.Value
 	loseResponse := true
@@ -119,6 +120,10 @@ func TestXUIProvisionSettlesOnlyAfterVerifiedReadback(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"success":true,"obj":true}`)
 		case "/panel/api/clients/get/" + email:
+			if hideClient.Load() {
+				http.NotFound(w, r)
+				return
+			}
 			client, ok := stored.Load().(remoteClient)
 			if !ok {
 				http.NotFound(w, r)
@@ -188,5 +193,13 @@ func TestXUIProvisionSettlesOnlyAfterVerifiedReadback(t *testing.T) {
 	}
 	if additions.Load() != 1 {
 		t.Fatal("duplicate submit created another client", additions.Load())
+	}
+	// The panel retained the client but a subsequent email lookup reports 404.
+	hideClient.Store(true)
+	for range 2 {
+		outcome, _ := provider.Reconcile(ctx, provisionOperation{PanelID: panelID, InboundID: 13, ClientID: issued.ID, Email: email, SubID: issued.SubID, QuotaBytes: issued.QuotaBytes, ExpiryMS: issued.ExpiryMS, DeviceLimit: issued.DeviceLimit})
+		if outcome != remoteUnknown || additions.Load() != 1 {
+			t.Fatal("ambiguous lookup caused settlement or duplicate creation", outcome, additions.Load())
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 // A stop and release can both commit while a capacity read is in flight.
 // Match the durable control revision again at dispatch, inside BEGIN IMMEDIATE.
 type releaseCheck struct {
+	force    bool
 	revision int64
 	remote   remotePanelCapacity
 }
@@ -22,10 +23,11 @@ func emergencyRevision(ctx context.Context, d schemaReader, panel int64) (int64,
 	e := d.QueryRowContext(ctx, "SELECT coalesce(max(id),0) FROM emergency_events WHERE scope IN (0,?)", panel).Scan(&revision)
 	return revision, e
 }
-func (s *capacityService) afterRelease(ctx context.Context, panel int64) (releaseCheck, error) {
+func (s *capacityService) afterRelease(ctx context.Context, panel int64, force ...bool) (releaseCheck, error) {
 	var v releaseCheck
+	v.force = len(force) > 0 && force[0]
 	rev, e := emergencyRevision(ctx, s.shop, panel)
-	if e != nil || rev == 0 {
+	if e != nil || (rev == 0 && !v.force) {
 		return v, e
 	}
 	if e = emergencyGuard(ctx, s.shop, panel); e != nil {
@@ -57,7 +59,7 @@ func (v releaseCheck) verify(ctx context.Context, c *sql.Conn, op provisionOpera
 	if rev != v.revision {
 		return errConflict
 	}
-	if rev == 0 {
+	if rev == 0 && !v.force {
 		return nil
 	}
 	if e = emergencyGuard(ctx, c, op.PanelID); e != nil {
