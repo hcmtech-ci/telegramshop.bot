@@ -8,7 +8,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone, timedelta
 from dateutil.relativedelta import relativedelta
 from cryptography.fernet import Fernet, InvalidToken
-from aiogram import Bot, Dispatcher, F, BaseMiddleware
+from aiogram import Bot, Dispatcher, F, BaseMiddleware, types as telegram_types
 from aiogram.filters import CommandStart, Command, CommandObject
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile, WebAppInfo
 from aiogram.fsm.context import FSMContext
@@ -17,9 +17,13 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from app.config.settings import TOKEN, DB_PATH, FERNET_KEY
 from app.config.mini_app import mini_app_config
 from app.database import customer_shop as shop
+from app.database.branding import defaults as seed_branding, display_names
+from app.database import manual_keys
+from app.services import key_provisioning, key_usage
 from app.database import renewals as renewal_store
 from app.database import support as support_store
 from app.database.admin_accounts import separate_admin_path, telegram_admin, telegram_admin_ids
+from app.services.permissions import allows
 from app.database.backup_runtime import live_data_lock
 from app.database.monitoring import migrate_monitoring
 from app.database.panels import migrate_panel_audit
@@ -44,11 +48,14 @@ class Flow(StatesGroup):
 def db():
     c=sqlite3.connect(DB_PATH,timeout=30); c.row_factory=sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); return c
 def now(): return datetime.now(timezone.utc).isoformat()
-def admin(uid): return telegram_admin(uid) is not None
+def admin(uid, permission="admin", *, web_for_totp=False):
+    actor = telegram_admin(uid)
+    return allows(actor, permission) and not (web_for_totp and actor["has_totp"])
 
-def admin_recipients():
+
+def admin_recipients(permission="admin"):
     for uid in telegram_admin_ids():
-        if admin(uid):
+        if admin(uid, permission):
             yield uid
 def touch(uid,name,username=None,first_name=None,last_name=None):
     with db() as c: c.execute('''INSERT INTO users(id,name,created,username,first_name,last_name) VALUES(?,?,?,?,?,?)
@@ -126,11 +133,13 @@ def init_db():
 
         migrate_shop_settings(c)
         shop.migrate_customer_shop(c)
+        manual_keys.migrate(c)
         migrate_panel_audit(c)
         migrate_monitoring(c)
         renewal_store.migrate_renewals(c)
         support_store.migrate_support(c)
         migrate_templates(c)
+        seed_branding(c)
 
 RECENT_CUSTOMER_MESSAGES=defaultdict(deque)
 LAST_GATE_NOTICE={}
@@ -162,7 +171,7 @@ class CustomerAccessGate(BaseMiddleware):
             if len(window)>=9:
                 until=pause_customer(user.id,1,user.full_name or 'Customer'); window.clear(); LAST_GATE_NOTICE[user.id]=stamp
                 await event.answer(message("customer_spam_pause", timestamp=until.strftime("%H:%M UTC")))
-                for aid in admin_recipients():
+                for aid in admin_recipients("customers"):
                     try: await bot.send_message(aid, message("admin_spam_pause", customer_name=user.full_name, customer_id=user.id))
                     except Exception: pass
                 return None
@@ -216,7 +225,7 @@ def main_kb(uid):
     rows = [
         [(message("button_buy"), "buy"), (message("button_balance"), "balance")],
         [(message("button_topup"), "topup"), (message("button_order_history"), "myorders")],
-        [(message("button_renew"), "renew-keys")],
+        [(message("button_my_keys"), "my-keys"), (message("button_renew"), "renew-keys")],
         [(message("button_support"), "help")],
     ]
     if admin(uid): rows.append([(message("button_admin"),'admin')])
@@ -244,37 +253,29 @@ def inbound_picker(inbounds,action_id,panel_id):
         title=inb_name(x); buttons.append([(title,f"inb:{action_id}:{panel_id}:{x['id']}")])
     buttons.append([(message("button_back"),'admin')]); return kb(buttons)
 async def provision(p, iid, uid, plan, months, devices, ref, is_free=False, duration_days=None, quota_bytes=None):
-    async with await client_panel(p) as api:
-        ins=await api.inbounds()
-        inbound=next((i for i in ins if int(i.get('id',-1))==int(iid)),None)
-        if not inbound: raise BotDisplayError("error_inbound_missing")
-        tag = f'ORDER-{ref}' if quota_bytes is not None else f'{plan.upper()}-{ref}'
-        result = await api.add_client(inbound, uid, months or 0, devices, tag,
-                                      duration_days=duration_days, quota_bytes=quota_bytes)
-    result['expiry_text']=datetime.fromtimestamp(result['expiry_ms']/1000,timezone.utc).strftime('%Y-%m-%d %H:%M')
-    result['panel_name']=p['name']; result['plan']=plan; result['months']=months; result['days']=duration_days; result['devices']=devices; result['is_free']=is_free
-    return result
+    try:
+        async with await client_panel(p) as api:
+            return await key_provisioning.provision(
+                api, p, int(iid), uid, plan, months, devices, ref, is_free=is_free,
+                duration_days=duration_days, quota_bytes=quota_bytes)
+    except key_provisioning.InboundUnavailable:
+        raise BotDisplayError("error_inbound_missing") from None
+
+
 async def send_client(uid, info, ref, quota_bytes=None):
-    term = message("duration_days", days=info["days"]) if info.get("days") else message("duration_months", months=info["months"])
     try:
         with db() as c:
             user = c.execute("SELECT name FROM users WHERE id = ?", (uid,)).fetchone()
     except sqlite3.Error:
         user = None
-    key = "free_key_delivery" if info.get("is_free") else "key_delivery"
-    details = {
-        "customer_name": user["name"] if user else None, "panel_name": info.get("panel_name"),
-        "data_quota": renewal_service.data_display(quota_bytes) if quota_bytes is not None else "အကန့်အသတ်မရှိ",
-        "expiry_date": f'{info["expiry_text"]} UTC', "term": term, "devices": info.get("devices"),
-        "inbound": info.get("inbound"), "subscription_link": info["subscription_url"],
-    }
-    text = detailed_message(key, details, html=True, plan_name=info["plan"].upper())
-    await bot.send_message(uid, text, parse_mode="HTML")
+    await key_provisioning.send_key(bot, uid, user["name"] if user else None, info, quota_bytes)
+
 
 def log_order_client(oid,uid,pid,iid,info,status='completed'):
     with db() as c: c.execute('UPDATE orders SET panel_id=?,inbound_id=?,client_info=?,status=?,connection_notified=0,first_connected_at=NULL,expiry_reminder_sent=0,expiry_reminder_at=NULL WHERE id=?',(pid,iid,json.dumps(info,ensure_ascii=False),status,oid))
 
-def callback_admin(q): return admin(q.from_user.id)
+def callback_admin(q, permission="admin", *, web_for_totp=False):
+    return admin(q.from_user.id, permission, web_for_totp=web_for_totp)
 
 @dp.message(CommandStart())
 async def start(m, command: CommandObject, state: FSMContext):
@@ -302,7 +303,9 @@ async def start(m, command: CommandObject, state: FSMContext):
             await state.clear()
             await m.answer(message("mini_support_chat"))
         menu = InlineKeyboardMarkup(inline_keyboard=extras + menu.inline_keyboard)
-    welcome = message("welcome", customer_name=m.from_user.first_name or message("customer_generic"),
+    names = await asyncio.to_thread(display_names)
+    welcome = message("welcome", shop_name=names["shop_name"],
+                      customer_name=m.from_user.first_name or message("customer_generic"),
                       balance=money(balance(m.from_user.id)))
     await m.answer(welcome,parse_mode='HTML',reply_markup=menu)
 @dp.message(Command('id'))
@@ -398,7 +401,7 @@ async def select_catalog_plan(q, state):
     await state.clear()
     await state.update_data(plan_quote=plan, checkout_token=token)
     await state.set_state(Flow.confirm_plan)
-    admin_note = "\n\n" + message("order_admin_free") if admin(q.from_user.id) else ''
+    admin_note = "\n\n" + message("order_admin_free") if admin(q.from_user.id, "keys") else ''
     await q.answer()
     await edit(q, message("order_preview", plan=plan_terms(plan), details=admin_note), kb([
         [(message("button_confirm_purchase"), f'catalog-confirm:{token}')],
@@ -406,8 +409,8 @@ async def select_catalog_plan(q, state):
     ]))
 
 
-async def notify_shop_admins(method, *args, **kwargs):
-    for admin_id in admin_recipients():
+async def notify_shop_admins(method, *args, permission="admin", **kwargs):
+    for admin_id in admin_recipients(permission):
         try:
             await method(admin_id, *args, **kwargs)
         except Exception:
@@ -424,7 +427,7 @@ async def confirm_catalog_plan(q, state):
         return await q.answer(message("selection_expired"), show_alert=True)
     user = q.from_user
     plan = draft['plan_quote']
-    admin_free = admin(user.id)
+    admin_free = admin(user.id, "keys")
     touch(user.id, user.full_name, user.username, user.first_name, user.last_name)
     try:
         result, order_id = shop.create_order(user.id, plan, token, admin_free, now())
@@ -527,12 +530,12 @@ async def topup_proof(m, state):
         caption=message("admin_topup", topup_id=topup_id, customer_name=user.full_name,
                         username=user.username or "-", customer_id=user.id, amount=money(draft["amount"]),
                         account_id=account["id"], account_name=account["name"], account_number=account["account_number"]),
-        reply_markup=topup_controls(topup_id))
+        reply_markup=topup_controls(topup_id), permission="payments")
 
 
 @dp.callback_query(F.data.regexp(r'^topup(ok|no):[0-9]{1,19}$'))
 async def resolve_topup(q):
-    if not callback_admin(q):
+    if not callback_admin(q, "payments"):
         return await q.answer(message("permission_denied"), show_alert=True)
     action, raw_id = q.data.split(':', 1)
     topup_id = int(raw_id)
@@ -559,7 +562,8 @@ async def resolve_topup(q):
 
 @dp.callback_query(F.data=='admin')
 async def admin_home(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    actor = telegram_admin(q.from_user.id)
+    if not allows(actor, "admin"): return await q.answer(message("permission_denied"),show_alert=True)
     rows = [
         [(message("button_stats"), "stats"), (message("button_sold_keys"), "soldkeys")],
         [(message("button_customers"), "customers"), (message("button_topup_history"), "topuphist")],
@@ -570,12 +574,18 @@ async def admin_home(q):
         [(message("button_maintenance"), "maintenance")],
         [(message("button_home"), "home")],
     ]
+    required = {"stats": "monitoring", "soldkeys": "keys", "customers": "customers",
+                "topuphist": "payments", "free": "keys", "freekeys": "keys", "pendingtop": "payments",
+                "pendingorders": "keys", "panels": "panels", "adjust": "wallet", "connections": "monitoring",
+                "maintenance": "broadcast", "home": "admin"}
+    rows = [[(label, action) for label, action in group if allows(actor, required[action])] for group in rows]
+    rows = [group for group in rows if group]
     await q.answer()
     await edit(q, message("admin_home"), kb(rows), parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith('connections'))
 async def connection_history(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "monitoring"): return await q.answer(message("permission_denied"),show_alert=True)
     try: offset=max(0,int(q.data.split(':',1)[1])) if ':' in q.data else 0
     except ValueError: offset=0
     with db() as c:
@@ -620,13 +630,13 @@ async def set_maintenance(enabled):
 
 @dp.callback_query(F.data=='maintenance')
 async def maintenance_menu(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "broadcast"): return await q.answer(message("permission_denied"),show_alert=True)
     status=message("maintenance_status_on") if maintenance_active() else message("maintenance_status_off")
     await q.answer(); await edit(q,message("bot_maintenance_menu", status=status),kb([[(message("button_maintenance_stop"),'maint:on')],[(message("button_maintenance_resume"),'maint:off')],[(message("button_back_admin"),'admin')]]))
 
 @dp.callback_query(F.data=='maint:on')
 async def maintenance_enable_callback(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "broadcast"): return await q.answer(message("permission_denied"),show_alert=True)
     if maintenance_active(): return await q.answer(message("bot_maintenance_enable_callback"),show_alert=True)
     await q.answer(message("bot_maintenance_enable_callback_2"))
     delivered,failed=await set_maintenance(True)
@@ -634,7 +644,7 @@ async def maintenance_enable_callback(q):
 
 @dp.callback_query(F.data=='maint:off')
 async def maintenance_disable_callback(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "broadcast"): return await q.answer(message("permission_denied"),show_alert=True)
     if not maintenance_active(): return await q.answer(message("bot_maintenance_disable_callback"),show_alert=True)
     await q.answer(message("bot_maintenance_disable_callback_2"))
     delivered,failed=await set_maintenance(False)
@@ -642,7 +652,7 @@ async def maintenance_disable_callback(q):
 
 @dp.message(Command('maint_on'))
 async def maintenance_enable_command(m):
-    if not admin(m.from_user.id): return await m.answer(message("admin_only"))
+    if not admin(m.from_user.id, "broadcast"): return await m.answer(message("admin_only"))
     if maintenance_active(): return await m.answer(message("bot_maintenance_enable_callback"))
     await m.answer(message("bot_maintenance_enable_command"))
     delivered,failed=await set_maintenance(True)
@@ -650,7 +660,7 @@ async def maintenance_enable_command(m):
 
 @dp.message(Command('maint_off'))
 async def maintenance_disable_command(m):
-    if not admin(m.from_user.id): return await m.answer(message("admin_only"))
+    if not admin(m.from_user.id, "broadcast"): return await m.answer(message("admin_only"))
     if not maintenance_active(): return await m.answer(message("bot_maintenance_disable_callback"))
     await m.answer(message("bot_maintenance_disable_command"))
     delivered,failed=await set_maintenance(False)
@@ -658,24 +668,24 @@ async def maintenance_disable_command(m):
 
 @dp.message(Command('files'))
 async def project_files_command(m):
-    if not admin(m.from_user.id): return await m.answer(message("admin_only"))
+    if not admin(m.from_user.id, "owner"): return await m.answer(message("admin_only"))
     await m.answer(message("bot_project_files_command"))
 
 
 @dp.callback_query((F.data=='projectfiles') | F.data.startswith('projectfile:'))
 async def project_files_menu(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "owner"): return await q.answer(message("permission_denied"),show_alert=True)
     await q.answer(message("bot_project_files_menu"), show_alert=True)
 
 
 @dp.callback_query(F.data=='stats')
 async def stats(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "monitoring"): return await q.answer(message("permission_denied"),show_alert=True)
     with db() as c: u=c.execute('SELECT count(*) n FROM users').fetchone()['n']; top=c.execute('SELECT count(*) n FROM topups WHERE status="pending"').fetchone()['n']; o=c.execute('SELECT count(*) n FROM orders WHERE status="awaiting_admin"').fetchone()['n']; sale=c.execute('SELECT coalesce(sum(amount),0) n FROM orders WHERE status="completed"').fetchone()['n']; free=c.execute('SELECT count(*) n FROM free_keys WHERE deleted_at IS NULL').fetchone()['n']
     await q.answer(); await edit(q,message("bot_stats", u=u, top=top, o=o, amount=money(sale), free=free),kb([[(message("button_back_admin"),'admin')]]))
 @dp.callback_query(F.data.startswith('customers'))
 async def customer_list(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "customers"): return await q.answer(message("permission_denied"),show_alert=True)
     try: offset=max(0,int(q.data.split(':',1)[1])) if ':' in q.data else 0
     except ValueError: offset=0
     with db() as c:
@@ -698,7 +708,7 @@ async def customer_list(q):
 
 @dp.callback_query(F.data.startswith('cust:'))
 async def customer_detail(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "customers"): return await q.answer(message("permission_denied"),show_alert=True)
     try: uid=int(q.data.split(':',1)[1])
     except ValueError: return await q.answer(message("bot_customer_detail"),show_alert=True)
     with db() as c:
@@ -734,7 +744,7 @@ async def customer_detail(q):
 
 @dp.callback_query(F.data.startswith('custpause:'))
 async def customer_pause_menu(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "customers"): return await q.answer(message("permission_denied"),show_alert=True)
     try: uid=int(q.data.split(':',1)[1])
     except ValueError: return await q.answer(message("bot_customer_detail"),show_alert=True)
     with db() as c: exists=c.execute('SELECT 1 FROM users WHERE id=?',(uid,)).fetchone()
@@ -751,7 +761,7 @@ async def customer_pause_menu(q):
 
 @dp.callback_query(F.data.startswith('custpausefor:'))
 async def customer_pause_apply(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "customers"): return await q.answer(message("permission_denied"),show_alert=True)
     try: _,uid_s,minutes_s=q.data.split(':'); uid=int(uid_s); minutes=int(minutes_s)
     except ValueError: return await q.answer(message("bot_customer_pause_apply"),show_alert=True)
     if minutes not in (10,60,360,1440): return await q.answer(message("bot_customer_pause_apply_2"),show_alert=True)
@@ -765,7 +775,7 @@ async def customer_pause_apply(q):
 
 @dp.callback_query(F.data.startswith('custresume:'))
 async def customer_resume(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "customers"): return await q.answer(message("permission_denied"),show_alert=True)
     try: uid=int(q.data.split(':',1)[1])
     except ValueError: return await q.answer(message("bot_customer_detail"),show_alert=True)
     if not resume_customer(uid): return await q.answer(message("bot_customer_detail_2"),show_alert=True)
@@ -776,13 +786,13 @@ async def customer_resume(q):
 
 @dp.callback_query(F.data.startswith('adjcust:'))
 async def adjust_customer_start(q,state):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "wallet"): return await q.answer(message("permission_denied"),show_alert=True)
     uid=int(q.data.split(':',1)[1]); await state.update_data(target_uid=uid); await state.set_state(Flow.admin_amount)
     await q.answer(); await q.message.answer(message("bot_adjust_customer_start", customer_id=uid))
 
 @dp.callback_query(F.data=='topuphist')
 async def topup_history(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "payments"): return await q.answer(message("permission_denied"),show_alert=True)
     with db() as c:
         rows=c.execute('''SELECT t.*,u.name,u.username FROM topups t LEFT JOIN users u ON u.id=t.user_id ORDER BY t.id DESC LIMIT 20''').fetchall()
     await q.answer()
@@ -802,7 +812,7 @@ async def topup_history(q):
 
 @dp.callback_query(F.data=='pendingtop')
 async def pendingtop(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "payments"): return await q.answer(message("permission_denied"),show_alert=True)
     with db() as c: rows=c.execute('SELECT t.*,u.name,u.username FROM topups t LEFT JOIN users u ON u.id=t.user_id WHERE t.status="pending" ORDER BY t.id').fetchall()
     await q.answer()
     if not rows: return await edit(q,message("bot_pendingtop"),kb([[(message("button_back_admin"),'admin')]]))
@@ -811,7 +821,7 @@ async def pendingtop(q):
         if r['proof_file']: await bot.send_photo(q.from_user.id,photo=r['proof_file'],reply_markup=topup_controls(r['id']))
 @dp.callback_query(F.data=='pendingorders')
 async def pendingorders(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     with db() as c: rows=c.execute('SELECT * FROM orders WHERE status="awaiting_admin" ORDER BY id').fetchall()
     await q.answer()
     if not rows: return await edit(q,message("bot_pendingorders"),kb([[(message("button_back_admin"),'admin')]]))
@@ -819,7 +829,7 @@ async def pendingorders(q):
 
 @dp.callback_query(F.data=='panels')
 async def panels_menu(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "panels"): return await q.answer(message("permission_denied"),show_alert=True)
     rows=panel_rows(); await q.answer()
     entries = "\n".join(message("panel_list_entry", panel_id=r["id"], panel_name=r["name"],
                                 management_url=r["base_url"], status=message("action_enable" if r["enabled"] else "action_disable"))
@@ -832,17 +842,17 @@ async def panels_menu(q):
     buttons.append([(message("button_back_admin"),'admin')]); await edit(q,text,kb(buttons))
 @dp.callback_query(F.data=='paneladd')
 async def panel_add_start(q,state):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "panels", web_for_totp=True): return await q.answer(message("permission_denied"),show_alert=True)
     await q.answer(); await state.set_state(Flow.panel_name); await q.message.answer(message("bot_panel_add_start"))
 @dp.message(Flow.panel_name)
 async def panel_name(m,state):
-    if not admin(m.from_user.id):
+    if not admin(m.from_user.id, "panels", web_for_totp=True):
         await state.clear()
         return await m.answer(message("admin_only"))
     await state.update_data(pname=m.text.strip()[:50]); await state.set_state(Flow.panel_url); await m.answer(message("bot_panel_name"))
 @dp.message(Flow.panel_url)
 async def panel_url(m,state):
-    if not admin(m.from_user.id):
+    if not admin(m.from_user.id, "panels", web_for_totp=True):
         await state.clear()
         return await m.answer(message("admin_only"))
     url=m.text.strip().rstrip('/')
@@ -850,13 +860,13 @@ async def panel_url(m,state):
     await state.update_data(purl=url); await state.set_state(Flow.panel_user); await m.answer(message("bot_panel_url_2"))
 @dp.message(Flow.panel_user)
 async def panel_user(m,state):
-    if not admin(m.from_user.id):
+    if not admin(m.from_user.id, "panels", web_for_totp=True):
         await state.clear()
         return await m.answer(message("admin_only"))
     await state.update_data(puser=m.text.strip()); await state.set_state(Flow.panel_pass); await m.answer(message("bot_panel_user"))
 @dp.message(Flow.panel_pass)
 async def panel_pass(m,state):
-    if not admin(m.from_user.id):
+    if not admin(m.from_user.id, "panels", web_for_totp=True):
         await state.clear()
         return await m.answer(message("admin_only"))
     await state.update_data(ppass=m.text); await state.set_state(Flow.panel_host)
@@ -865,7 +875,7 @@ async def panel_pass(m,state):
     await m.answer(message("bot_panel_pass"))
 @dp.message(Flow.panel_host)
 async def panel_host(m,state):
-    if not admin(m.from_user.id):
+    if not admin(m.from_user.id, "panels", web_for_totp=True):
         await state.clear()
         return await m.answer(message("admin_only"))
     d=await state.get_data(); host=None if m.text.strip().lower()=='same' else m.text.strip()
@@ -873,7 +883,7 @@ async def panel_host(m,state):
     pending={'name':d['pname'],'base_url':d['purl'],'username':d['puser'],'password':d['ppass'],'share_host':host or None}
     try:
         async with await client_panel(pending) as api: ins=await api.inbounds()
-        if not admin(m.from_user.id): return await m.answer(message("admin_only"))
+        if not admin(m.from_user.id, "panels", web_for_totp=True): return await m.answer(message("admin_only"))
         token=fernet.encrypt(pending['password'].encode()).decode()
         with db() as c: cur=c.execute('INSERT INTO panels(name,base_url,username,password_enc,share_host,created) VALUES(?,?,?,?,?,?)',(pending['name'],pending['base_url'],pending['username'],token,pending['share_host'],now())); pid=cur.lastrowid
         await m.answer(message("bot_panel_host_2", panel_id=pid, total=len(ins)),reply_markup=kb([[(message("button_panel_menu"),'panels')],[(message("button_admin_tools"),'admin')]]))
@@ -881,7 +891,7 @@ async def panel_host(m,state):
     finally: await state.clear()
 @dp.callback_query(F.data.startswith('paneltest:'))
 async def panel_test(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "panels"): return await q.answer(message("permission_denied"),show_alert=True)
     pid=int(q.data.split(':')[1]); await q.answer(message("bot_panel_test"))
     try:
         p=panel_by_id(pid)
@@ -890,7 +900,7 @@ async def panel_test(q):
     except Exception as e: await q.message.answer(message("bot_panel_test_3", error=telegram_error(e)))
 @dp.callback_query(F.data.startswith('paneltoggle:'))
 async def panel_toggle(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "panels"): return await q.answer(message("permission_denied"),show_alert=True)
     pid=int(q.data.split(':')[1])
     with db() as c: c.execute('UPDATE panels SET enabled=1-enabled WHERE id=?',(pid,))
     await q.answer(message("bot_panel_toggle")); await panels_menu(q)
@@ -903,7 +913,7 @@ def panel_key_usage(pid):
 
 @dp.callback_query(F.data.startswith('paneldelete:'))
 async def panel_delete_start(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "panels"): return await q.answer(message("permission_denied"),show_alert=True)
     try: pid=int(q.data.split(':',1)[1])
     except ValueError: return await q.answer(message("bot_panel_delete_start"),show_alert=True)
     # Deletion only removes the saved panel row. Do not decrypt credentials
@@ -916,7 +926,7 @@ async def panel_delete_start(q):
 
 @dp.callback_query(F.data.startswith('paneldeleteconfirm:'))
 async def panel_delete_confirm(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "panels"): return await q.answer(message("permission_denied"),show_alert=True)
     try: pid=int(q.data.split(':',1)[1])
     except ValueError: return await q.answer(message("bot_panel_delete_start"),show_alert=True)
     used=panel_key_usage(pid)
@@ -928,7 +938,7 @@ async def panel_delete_confirm(q):
 
 @dp.callback_query(F.data.startswith('order:'))
 async def order_choose_panel(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     oid=int(q.data.split(':')[1])
     with db() as c: r=c.execute('SELECT * FROM orders WHERE id=? AND status="awaiting_admin"',(oid,)).fetchone()
     ps=panel_rows(True); await q.answer()
@@ -942,7 +952,7 @@ async def order_choose_panel(q):
     await q.message.answer(message("bot_order_choose_panel_3", order_id=oid), reply_markup=kb(buttons))
 @dp.callback_query(F.data.startswith('pickpanel:'))
 async def pick_panel(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     _,typ,ref,pid=q.data.split(':'); pid=int(pid); await q.answer(message("bot_pick_panel"))
     try:
         p=panel_by_id(pid)
@@ -954,7 +964,7 @@ async def pick_panel(q):
     except Exception as e: await q.message.answer(message("bot_pick_panel_4", error=telegram_error(e)))
 @dp.callback_query(F.data.startswith('inb:'))
 async def pick_inbound(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     _,action,pid_s,iid_s=q.data.split(':'); pid=int(pid_s); iid=int(iid_s); await q.answer(message("bot_panel_test"))
     try:
         p=panel_by_id(pid)
@@ -998,7 +1008,7 @@ async def pick_inbound(q):
 
 @dp.callback_query(F.data.startswith('refund:'))
 async def disabled_refund_callback(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "wallet"): return await q.answer(message("permission_denied"),show_alert=True)
     await q.answer(message("bot_disabled_refund_callback"),show_alert=True)
 
 def create_free_request(admin_id):
@@ -1020,7 +1030,7 @@ async def free_key_command(m,state):
 @dp.message(Command('redeem'))
 async def redeem_free_key_command(m,state):
     parts=(m.text or '').split(maxsplit=1)
-    if not admin(m.from_user.id):
+    if not admin(m.from_user.id, "keys"):
         if len(parts)!=2: return await m.answer(message("bot_redeem_free_key_command"))
         return await redeem_customer_code(m,parts[1].strip())
     if len(parts)!=2 or parts[1].strip().upper()!='GENERATED':
@@ -1032,12 +1042,12 @@ async def redeem_free_key_command(m,state):
 
 @dp.callback_query(F.data=='free')
 async def free_start(q,state):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     await q.answer(); await q.message.answer(message("bot_free_start"))
 
 @dp.callback_query(F.data.startswith('freeplan:'))
 async def free_plan(q,state):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     plan=q.data.split(':',1)[1]
     if plan not in LEGACY_REGIONS: return await q.answer(message("bot_free_plan"),show_alert=True)
     await state.update_data(freeplan=plan,free_days_value=30); await state.set_state(Flow.free_days); await q.answer()
@@ -1056,7 +1066,7 @@ def free_days_keyboard(days):
 
 @dp.callback_query(F.data.startswith('freeday:'))
 async def free_days_button(q,state):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     if await state.get_state()!=Flow.free_days.state: return await q.answer(message("bot_free_days_button"),show_alert=True)
     data=await state.get_data(); freeid=int(data.get('freeid',0)); creator=q.from_user.id
     action=q.data.split(':',1)[1]
@@ -1095,7 +1105,7 @@ async def free_days_button(q,state):
 
 @dp.callback_query(F.data.startswith('keytoggle:'))
 async def key_toggle(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     try:
         _,kind,key_id_s,enabled_s=q.data.split(':'); key_id=int(key_id_s); enabled=int(enabled_s)
         if kind not in ('o','f') or enabled not in (0,1): raise ValueError()
@@ -1130,7 +1140,7 @@ async def key_toggle(q):
 
 @dp.callback_query(F.data.startswith('keydel:'))
 async def key_delete_prompt(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     try:
         _,kind,key_id_s=q.data.split(':'); key_id=int(key_id_s)
         if kind not in ('o','f'): raise ValueError()
@@ -1149,7 +1159,7 @@ async def key_delete_prompt(q):
 
 @dp.callback_query(F.data.startswith('keydelcancel:'))
 async def key_delete_cancel(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     try: kind=q.data.split(':',1)[1]
     except IndexError: kind=''
     await q.answer(message("bot_key_delete_cancel"))
@@ -1158,7 +1168,7 @@ async def key_delete_cancel(q):
 
 @dp.callback_query(F.data.startswith('keydelconfirm:'))
 async def key_delete_confirm(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     try:
         _,kind,key_id_s=q.data.split(':'); key_id=int(key_id_s)
         if kind not in ('o','f'): raise ValueError()
@@ -1195,7 +1205,7 @@ async def key_delete_confirm(q):
 
 @dp.callback_query(F.data=='freekeys')
 async def free_history(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     with db() as c: rs=c.execute('SELECT * FROM free_keys WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 20').fetchall()
     await q.answer()
     if not rs: return await edit(q,message("bot_free_history"),kb([[(message("button_back_admin"),'admin')]]))
@@ -1214,7 +1224,7 @@ async def free_history(q):
     await q.message.answer(message("bot_topup_history_3"),reply_markup=kb([[(message("button_back_admin"),'admin')]]))
 @dp.callback_query(F.data=='soldkeys')
 async def sold_history(q):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "keys"): return await q.answer(message("permission_denied"),show_alert=True)
     with db() as c: rs=c.execute('''SELECT o.*,u.name AS buyer_name,u.username AS buyer_username
         FROM orders o LEFT JOIN users u ON u.id=o.user_id
         WHERE o.status="completed" AND o.deleted_at IS NULL ORDER BY o.id DESC LIMIT 20''').fetchall()
@@ -1239,11 +1249,11 @@ async def sold_history(q):
 
 @dp.callback_query(F.data=='adjust')
 async def adjust_start(q,state):
-    if not callback_admin(q): return await q.answer(message("permission_denied"),show_alert=True)
+    if not callback_admin(q, "wallet"): return await q.answer(message("permission_denied"),show_alert=True)
     await q.answer(); await state.update_data(target_uid=None); await state.set_state(Flow.admin_amount); await q.message.answer(message("bot_adjust_start"))
 @dp.message(Flow.admin_amount)
 async def adjust_apply(m,state):
-    if not admin(m.from_user.id):
+    if not admin(m.from_user.id, "wallet"):
         await state.clear()
         return
     data=await state.get_data()
@@ -1267,6 +1277,60 @@ def renewal_pager(prefix, offset, more, back):
     if more:
         buttons.append((message("button_renew_next"), f'{prefix}:{offset + renewal_store.PAGE_SIZE}'))
     return ([buttons] if buttons else []) + [back]
+
+
+@dp.callback_query((F.data == "my-keys") | F.data.regexp(r"^my-keys:[0-9]{1,9}$"))
+async def my_keys(q):
+    if not isinstance(q.message, Message) or q.message.chat.type != "private" or q.message.chat.id != q.from_user.id:
+        return await q.answer(message("private_chat_required"), show_alert=True)
+    user_id = q.from_user.id
+    offset = int(q.data.partition(":")[2] or 0)
+    rows = await asyncio.to_thread(renewal_store.customer_keys, user_id, offset)
+    visible = rows[:renewal_store.PAGE_SIZE]
+
+    async def present(row, usage):
+        owned = await asyncio.to_thread(renewal_store.customer_key, user_id, row["kind"], row["id"])
+        if owned is None:
+            return
+        try:
+            info = renewal_store.client_info(owned)
+        except renewal_store.RenewalError:
+            info = {}
+        if usage is None:
+            remaining = quota = days = expiry = message("key_usage_unavailable")
+        else:
+            remaining = usage["remaining"] or message("key_usage_unlimited")
+            quota = usage["quota"] or message("key_usage_unlimited")
+            days = str(usage["days"]) if usage["days"] is not None else message("key_usage_" + usage["expiry_state"])
+            expiry = usage["expiry"] or message("key_usage_" + usage["expiry_state"])
+            if usage["expiry_state"] == "expired":
+                expiry += " · " + message("key_usage_expired")
+        buttons, links = [], []
+        copy_text_button = getattr(telegram_types, "CopyTextButton", None)
+        for field, label in (("subscription_url", "key_subscription_label"), ("uri", "key_config_label")):
+            link = info.get(field)
+            if isinstance(link, str) and link:
+                if copy_text_button is not None and len(link) <= 256:
+                    buttons.append([InlineKeyboardButton(text=message(label), copy_text=copy_text_button(text=link))])
+                else:
+                    # Telegram copy buttons accept at most 256 characters.
+                    links.append(f"{html.escape(message(label))} <code>{html.escape(link)}</code>")
+            else:
+                links.append(html.escape(message(label) + " · " + message("key_usage_unavailable")))
+        text = html.escape(message("customer_key_usage", plan_name=row["plan"] or "Key", key_id=row["id"],
+                                   remaining=remaining, quota=quota, days=days, expiry=expiry))
+        await q.message.answer("\n".join([text, *links]), parse_mode="HTML",
+                               reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None)
+
+    await q.answer()
+    await edit(q, message("button_my_keys") if visible else message("customer_keys_empty"),
+               kb(renewal_pager("my-keys", offset, len(rows) > renewal_store.PAGE_SIZE,
+                                [(message("button_home"), "home")])))
+    for start in range(0, len(visible), 4):
+        batch = visible[start:start + 4]
+        readings = await asyncio.gather(*(key_usage.current(user_id, row["kind"], row["id"]) for row in batch))
+        for row, usage in zip(batch, readings):
+            await present(row, usage)
 
 
 @dp.callback_query((F.data == 'renew-keys') | F.data.regexp(r'^renew-keys:[0-9]{1,9}$'))
@@ -1388,7 +1452,7 @@ async def help_user(q): await q.answer(); await edit(q,message("bot_help_user"),
 @dp.message(Command('reply'))
 async def reply(m):
     actor = telegram_admin(m.from_user.id)
-    if actor is None: return
+    if not allows(actor, "support"): return
     p=m.text.split(maxsplit=2)
     if len(p)<3: return await m.answer(message("bot_reply"))
     try:
@@ -1402,7 +1466,7 @@ async def reply(m):
             delivery = row['delivery']
         else:
             current = telegram_admin(m.from_user.id)
-            if current is None or current['id'] != actor['id']:
+            if not allows(current, 'support') or current['id'] != actor['id']:
                 await asyncio.to_thread(support_store.finish_reply, row, 'failed')
                 return
             delivery = await support_service.deliver_reply(bot, row)
@@ -1433,7 +1497,7 @@ async def redeem_customer_code(m,raw_code):
             c.execute('''UPDATE free_keys SET user_id=?,client_info=?,connection_notified=0,first_connected_at=NULL,expiry_reminder_sent=0,expiry_reminder_at=?
                 WHERE id=? AND client_info IS NULL AND deleted_at IS NULL''',(m.from_user.id,json.dumps(info,ensure_ascii=False),None,row['free_key_id']))
         await send_client(m.from_user.id,info,row['free_key_id'])
-        for aid in admin_recipients():
+        for aid in admin_recipients("keys"):
             try: await bot.send_message(aid,message("redeem_admin", redeem_code=code, customer_name=m.from_user.full_name,
                     customer_id=m.from_user.id, key_id=row["free_key_id"]))
             except Exception as e: log.warning('Could not notify Admin about redeemed code %s: %s',code,e)
@@ -1450,15 +1514,15 @@ async def customer_text(m):
     touch(m.from_user.id,m.from_user.full_name,m.from_user.username,m.from_user.first_name,m.from_user.last_name)
     if await support_service.capture_message(m, 'text'):
         await notify_shop_admins(bot.send_message, message("admin_support_text", customer_name=m.from_user.full_name,
-                    username=m.from_user.username or "-", customer_id=m.from_user.id, text=m.text))
+                    username=m.from_user.username or "-", customer_id=m.from_user.id, text=m.text), permission="support")
     await m.answer(message("support_text_ack"))
 
 
 async def notify_admins_with_copy(m, text):
-    for aid in admin_recipients():
+    for aid in admin_recipients("support"):
         try:
             await bot.send_message(aid, text)
-            if admin(aid):
+            if admin(aid, "support"):
                 await bot.copy_message(aid, m.chat.id, m.message_id)
         except Exception:
             log.warning('Could not forward a customer message to Telegram admin %s', aid)
@@ -1555,7 +1619,7 @@ async def check_first_connections():
                                      inbound=info.get("inbound", "-"), timestamp=when, devices=hwid_text)
                 try: await bot.send_message(uid,customer_text)
                 except Exception as e: log.warning('Could not send first-connection message to customer %s: %s',uid,e)
-                for aid in admin_recipients():
+                for aid in admin_recipients("monitoring"):
                     if aid==uid: continue
                     try: await bot.send_message(aid,admin_text)
                     except Exception as e: log.warning('Could not notify Admin %s about order %s connection: %s',aid,order_id,e)
@@ -1564,7 +1628,7 @@ async def check_first_connections():
                 admin_text = message("free_key_admin_connected", key_id=free_id, plan_name=plan,
                                      panel_name=info.get("panel_name", "-"), inbound=info.get("inbound", "-"),
                                      timestamp=when, devices=hwid_text)
-                for aid in admin_recipients():
+                for aid in admin_recipients("monitoring"):
                     try: await bot.send_message(aid,admin_text)
                     except Exception as e: log.warning('Could not notify Admin %s about Free key %s connection: %s',aid,free_id,e)
 

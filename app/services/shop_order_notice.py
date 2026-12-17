@@ -6,6 +6,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.database.admin_accounts import telegram_admin, telegram_admin_ids
 from app.services.message_templates import message
+from app.services.permissions import allows
 
 
 def plan_terms(plan):
@@ -27,7 +28,7 @@ async def notify_order(bot, order_id, customer_name, customer_id, plan, payment)
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
         text=message("button_provision_key"), callback_data=f"order:{order_id}")]])
     for admin_id in telegram_admin_ids():
-        if telegram_admin(admin_id):
+        if allows(telegram_admin(admin_id), "keys"):
             try:
                 await bot.send_message(admin_id, text, reply_markup=keyboard)
             except Exception:
