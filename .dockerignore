@@ -1,0 +1,11 @@
+**
+!requirements.txt
+!run.py
+!app/
+!app/**/
+!app/**/*.py
+!app/mini_app/index.html
+!app/mini_app/shop.css
+!app/mini_app/shop.js
+!scripts/
+!scripts/*.py

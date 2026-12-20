@@ -1,4 +1,4 @@
-"""Authenticated Support Inbox, outbound replies, and attachment delivery."""
+"""Authenticated အကူအညီ Inbox, outbound replies, and attachment delivery."""
 
 import asyncio
 from html import escape
@@ -22,9 +22,8 @@ routes = web.RouteTableDef()
 SUPPORT_BOT = web.AppKey("support_bot", Bot)
 FILE_SESSION = web.AppKey("support_files", aiohttp.ClientSession)
 FILE_SLOTS = web.AppKey("support_file_slots", asyncio.Semaphore)
-NAV = '<nav aria-label="Support"><a href="/">Dashboard</a><a href="/support">Support Inbox</a></nav>'
-DELIVERY_LABEL = {"sending": "Sending or unconfirmed", "sent": "Sent",
-                  "failed": "Delivery failed", "unconfirmed": "Delivery unconfirmed"}
+DELIVERY_LABEL = {"sending": "ပို့နေဆဲ သို့မဟုတ် အတည်မပြုရသေး", "sent": "ပို့ပြီး",
+                  "failed": "ပို့၍ မရပါ", "unconfirmed": "ပို့ပြီးကြောင်း အတည်မပြုရသေး"}
 
 
 async def support_context(app):
@@ -62,25 +61,27 @@ def customer_label(row):
 
 
 def unread_label(row):
-    return "Unread" if row["last_incoming_id"] > row["read_through_id"] else "Read"
+    return "မဖတ်ရသေးပါ" if row["last_incoming_id"] > row["read_through_id"] else "ဖတ်ပြီးပါပြီ"
 
 
 def claim_label(row):
-    return f'Claimed by {escape(row["claimed_username"])}' if row["claimed_username"] else "Unclaimed"
+    return f'တာဝန်ယူသူ {escape(row["claimed_username"])}' if row["claimed_username"] else "တာဝန်ယူသူ မရှိသေးပါ"
 
 
 @routes.get("/support")
 async def inbox(request):
     offset = numeric(request.query.get("offset", "0"), allow_zero=True)
     rows = await asyncio.to_thread(store.conversation_page, offset)
-    items = "".join(f'<article class="card"><h2><a href="/support/{row["customer_id"]}">{customer_label(row)}</a></h2>'
-                    f'<p>{unread_label(row)} · {claim_label(row)} · {escape(row["last_at"] or row["created_at"])}</p></article>'
+    items = "".join(f'<li class="queue-row"><div><strong>{customer_label(row)}</strong>'
+                    f'<p>{unread_label(row)} · {claim_label(row)} · {escape(row["last_at"] or row["created_at"])}</p></div>'
+                    f'<a class="control" href="/support/{row["customer_id"]}" aria-label="{customer_label(row)} စကားဝိုင်း ဖွင့်ရန်">ဖွင့်ရန်</a></li>'
                     for row in rows[:store.THREAD_PAGE])
-    earlier = (f'<a href="/support?offset={max(0, offset - store.THREAD_PAGE)}">Previous</a>' if offset else "")
-    later = (f'<a href="/support?offset={offset + store.THREAD_PAGE}">Next</a>'
+    earlier = (f'<a href="/support?offset={max(0, offset - store.THREAD_PAGE)}">ယခင်</a>' if offset else "")
+    later = (f'<a href="/support?offset={offset + store.THREAD_PAGE}">နောက်ထပ်</a>'
              if len(rows) > store.THREAD_PAGE else "")
-    return page("Support Inbox", f'{NAV}{items or "<p>No conversations on this page.</p>"}'
-                f'<nav aria-label="Conversation pages">{earlier}{later}</nav>')
+    queue = f'<ul class="records">{items}</ul>' if items else "<p>စကားဝိုင်း မရှိသေးပါ။</p>"
+    return page("အကူအညီ Inbox", f"{queue}"
+                f'<nav class="pager" aria-label="စကားဝိုင်း စာမျက်နှာများ">{earlier}{later}</nav>')
 
 
 def message_card(customer_id, row):
@@ -102,7 +103,7 @@ def status_button(customer_id, token, action, label, fields=""):
 
 
 @routes.get(r"/support/{customer_id:[0-9]{1,19}}")
-async def thread_page(request):
+async def thread_page(request, draft="", error="", status=200):
     customer_id = numeric(request.match_info["customer_id"])
     before = numeric(request.query["before"]) if "before" in request.query else None
     thread, rows = await asyncio.to_thread(store.conversation, customer_id, before)
@@ -113,39 +114,41 @@ async def thread_page(request):
     cards = "".join(message_card(customer_id, row) for row in reversed(rows[:store.MESSAGE_PAGE]))
     pager = []
     if before is not None:
-        pager.append(f'<a href="/support/{customer_id}">Latest messages</a>')
+        pager.append(f'<a href="/support/{customer_id}">နောက်ဆုံး စာများ</a>')
     if len(rows) > store.MESSAGE_PAGE:
-        pager.append(f'<a href="/support/{customer_id}?before={rows[store.MESSAGE_PAGE - 1]["id"]}">Older messages</a>')
+        pager.append(f'<a href="/support/{customer_id}?before={rows[store.MESSAGE_PAGE - 1]["id"]}">အရင် စာများ</a>')
     actions = []
     if before is None and thread["last_incoming_id"] > thread["read_through_id"]:
-        actions.append(status_button(customer_id, token, "read", "Mark read",
+        actions.append(status_button(customer_id, token, "read", "ဖတ်ပြီး သတ်မှတ်ရန်",
                                      f'<input type="hidden" name="seen" value="{thread["last_incoming_id"]}">'))
     if thread["last_incoming_id"] and thread["last_incoming_id"] <= thread["read_through_id"]:
-        actions.append(status_button(customer_id, token, "unread", "Mark unread"))
+        actions.append(status_button(customer_id, token, "unread", "မဖတ်ရသေးဟု သတ်မှတ်ရန်"))
     if thread["claimed_by"] is None:
-        actions.append(status_button(customer_id, token, "claim", "Claim conversation"))
+        actions.append(status_button(customer_id, token, "claim", "တာဝန်ယူရန်"))
     elif thread["claimed_by"] == actor["id"] or actor["role"] == "owner":
-        actions.append(status_button(customer_id, token, "release", "Release claim"))
+        actions.append(status_button(customer_id, token, "release", "တာဝန် ပြန်လွှတ်ရန်"))
     reply = ""
     if before is None and thread["claimed_by"] in (None, actor["id"]):
-        reply = f"""<section class="card"><h2>Reply</h2>
+        reply = f"""<section class="card editor"><h2>စာပြန်ရန်</h2>
 <form class="fields" action="/support/{customer_id}/reply" method="post">
 {token}<input type="hidden" name="nonce" value="{secrets.token_hex(16)}">
 <input type="hidden" name="latest" value="{thread["last_message_id"]}">
-<label>Message <textarea name="body" rows="5" maxlength="{telegram.reply_limit()}" required></textarea></label>
-<div><button class="primary">Send Telegram reply</button></div></form></section>"""
+<label>စာ <textarea name="body" rows="5" maxlength="{telegram.reply_limit()}" required>{escape(draft)}</textarea></label>
+<div><button class="primary">Telegram သို့ စာပြန်ပို့ရန်</button></div></form></section>"""
     history = await asyncio.to_thread(store.recent_events, customer_id)
     log = "".join(f'<li>{escape(row["created_at"])} · {escape(row["actor_username"])} · '
                   f'{escape(row["action"])}</li>' for row in history)
-    audit = f'<details><summary>Recent activity</summary><ul>{log}</ul></details>' if log else ""
-    return page("Support conversation", f"""{NAV}<h2>{customer_label(thread)}</h2>
+    audit = f'<details><summary>မကြာသေးမီ လုပ်ဆောင်မှုများ</summary><ul>{log}</ul></details>' if log else ""
+    alert = f'<p class="notice error" role="alert">{escape(error)}</p>' if error else ""
+    return page("အကူအညီ စကားဝိုင်း", f"""<a class="control" href="/support">စာရင်းသို့ ပြန်သွားရန်</a>
+{alert}<h2>{customer_label(thread)}</h2>
 <p>{unread_label(thread)} · {claim_label(thread)}</p><div class="actions">{"".join(actions)}</div>
-<nav aria-label="Message pages">{"".join(pager)}</nav>{cards}{reply}{audit}""")
+<nav class="pager" aria-label="စာတို စာမျက်နှာများ">{"".join(pager)}</nav>{cards}{reply}{audit}""", status)
 
 
 def notice(customer_id, text, status):
-    return page("Support Inbox", f'{NAV}<p>{escape(text)}</p>'
-                f'<p><a href="/support/{customer_id}">Back to conversation</a></p>', status)
+    return page("အကူအညီ Inbox", f'<p class="notice{" error" if status >= 400 else ""}">{escape(text)}</p>'
+                f'<p><a href="/support/{customer_id}">စကားဝိုင်းသို့ ပြန်ရန်</a></p>', status)
 
 
 @routes.post(r"/support/{customer_id:[0-9]{1,19}}/{action:read|unread|claim|release|reply}")
@@ -183,6 +186,8 @@ async def change(request):
             seen = numeric(form.get("seen", ""), allow_zero=True) if action == "read" else None
             await asyncio.to_thread(store.change_status, customer_id, action, actor, seen)
     except store.SupportConflict as error:
+        if action == "reply":
+            return await thread_page(request, form.get("body", ""), str(error), 409)
         return notice(customer_id, str(error), 409)
     except sqlite3.Error:
         return notice(customer_id, "Could not update support history. Reload before sending another reply.", 503)

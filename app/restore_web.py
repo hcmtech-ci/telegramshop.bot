@@ -22,24 +22,23 @@ def require_owner(account):
 
 
 def restore_page(request, pending, status=200, message=""):
-    link = '<nav><a href="/">Dashboard</a></nav>'
-    notice = f"<p>{escape(message)}</p>" if message else ""
+    notice = f'<p class="notice{" error" if status >= 400 else ""}">{escape(message)}</p>' if message else ""
     token = csrf_input(request)
     if pending:
         content = f"""
-<p>An encrypted archive is staged. Stop the bot and web app, then run
-<code>python -m scripts.restore_backup</code> on the server and supply the recovery key again.</p>
-<form action="/restore/discard" method="post">{token}<button>Discard staged archive</button></form>"""
+<p>Backup ဖိုင် အဆင်သင့်ဖြစ်ပါပြီ။ Bot နှင့် Web App ကို ရပ်ပြီး server မှာ
+<code>python -m scripts.restore_backup</code> run ပါ။ ပြန်ယူရန် key ကို ထပ်ထည့်ပါ။</p>
+<form action="/restore/discard" method="post">{token}<button>ပြင်ဆင်ထားသည့် backup ဖယ်ရန်</button></form>"""
     else:
         content = f"""
-<p>Upload an encrypted app backup to verify and stage it for offline restore.</p>
+<p>ဒေတာ ပြန်ယူရန် ကုဒ်ဖြင့် ကာကွယ်ထားသော backup ဖိုင်ကို တင်ပြီး စစ်ဆေးပါ။</p>
 <form class="fields" action="/restore" method="post" enctype="multipart/form-data">
 {token}
-<label>Recovery key <input type="password" name="recovery_key" autocomplete="off" maxlength="64" required></label>
-<label>Encrypted backup <input type="file" name="archive" accept=".enc" required></label>
-<div><button class="primary">Validate and stage restore</button></div>
+<label>ပြန်ယူရန် key <input type="password" name="recovery_key" autocomplete="off" maxlength="64" required></label>
+<label>ကုဒ်ဖြင့် ကာကွယ်ထားသော backup <input type="file" name="archive" accept=".enc" required></label>
+<div><button class="primary">စစ်ဆေးပြီး ပြန်ယူရန် ပြင်ဆင်မည်</button></div>
 </form>"""
-    return page("Restore app data", link + notice + content, status)
+    return page("ဒေတာ ပြန်ယူရန်", notice + f'<section class="card">{content}</section>', status)
 
 
 @routes.get("/restore")
@@ -48,7 +47,7 @@ async def restore_form(request):
     try:
         pending = (backup_directory() / PENDING_RESTORE).exists()
     except (BackupError, OSError):
-        return page("Restore app data", "<p>The private backup directory is unavailable.</p>", 503)
+        return page("ဒေတာ ပြန်ယူရန်", "<p>သီးသန့် backup ဖိုင်တွဲကို အသုံးပြု၍ မရပါ။</p>", 503)
     return restore_page(request, pending)
 
 
@@ -112,7 +111,7 @@ async def upload(request):
                 pending = False
             return restore_page(request, pending, status=400, message=str(error))
         except (OSError, sqlite3.Error):
-            return page("Restore app data", "<p>Could not read or stage the restore archive.</p>", 503)
+            return page("ဒေတာ ပြန်ယူရန်", "<p>Could not read or stage the restore archive.</p>", 503)
         except (UnicodeError, ValueError, AssertionError):
             raise web.HTTPBadRequest(text="Invalid restore upload or recovery key.") from None
     raise web.HTTPSeeOther("/restore")

@@ -2,17 +2,18 @@
 
 from contextlib import closing
 import hashlib
-import hmac
 import os
 import re
 import secrets
 import sqlite3
-import time
 
 from app.database.admin_accounts import connect_admin, migrate_admin
 
 
-SESSION_SECONDS = 8 * 60 * 60
+from app.services import auth_security as security
+
+
+SESSION_SECONDS = security.SESSION_SECONDS
 
 
 def normalize_username(username):
@@ -57,59 +58,38 @@ def initialize():
 
 
 def token_digest(token):
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return security.digest(token)
 
 
-def sign_in(username, password):
-    if not 1 <= len(password) <= 128 or len(username) > 64:
-        return None
-    with closing(connect_admin()) as db:
-        account = db.execute("""
-            SELECT id, password_hash FROM admin_accounts WHERE username = ? AND active = 1
-        """, (username,)).fetchone()
-        # Spend comparable work for unknown and inactive accounts.
-        scheme, salt, expected = (
-            account["password_hash"] if account else "scrypt-v1:" + "00" * 16 + ":" + "00" * 32
-        ).split(":")
-        actual = derive_password(password, bytes.fromhex(salt))
-        if not hmac.compare_digest(actual, bytes.fromhex(expected)) or not account or scheme != "scrypt-v1":
-            return None
-
-        now = int(time.time())
-        token = secrets.token_urlsafe(32)
-        with db:
-            db.execute("DELETE FROM admin_sessions WHERE expires_at <= ?", (now,))
-            result = db.execute("""
-                INSERT INTO admin_sessions (token_hash, account_id, expires_at)
-                SELECT ?, id, ? FROM admin_accounts
-                WHERE id = ? AND active = 1 AND password_hash = ?
-            """, (token_digest(token), now + SESSION_SECONDS, account["id"], account["password_hash"]))
-            return token if result.rowcount == 1 else None
+def sign_in(username, password, factor="", ip=None):
+    return security.login(username, password, factor, ip)
 
 
 def session_account(token):
     with closing(connect_admin()) as db:
-        return db.execute("""
-            SELECT a.id, a.username, a.role, a.telegram_id FROM admin_sessions s
-            JOIN admin_accounts a ON a.id = s.account_id
-            WHERE s.token_hash = ? AND s.expires_at > ? AND a.active = 1
-        """, (token_digest(token), int(time.time()))).fetchone()
+        return security.live_session(db, token, security.timestamp())
 
 
 def sign_out(token):
     with closing(connect_admin()) as db, db:
-        db.execute("DELETE FROM admin_sessions WHERE token_hash = ?", (token_digest(token),))
+        row = db.execute("SELECT account_id FROM admin_sessions WHERE token_hash = ?",
+                         (token_digest(token),)).fetchone()
+        if row:
+            db.execute("DELETE FROM admin_sessions WHERE token_hash = ?", (token_digest(token),))
+            security.audit(db, row["account_id"], "session_signed_out")
 
 
 def list_admins():
     with closing(connect_admin()) as db:
         return db.execute("""
-            SELECT id, username, telegram_id, active FROM admin_accounts
-            WHERE role = 'admin' ORDER BY username
+            SELECT id, username, telegram_id, active,
+                   (SELECT group_concat(permission, ',') FROM admin_denied_permissions
+                    WHERE account_id = admin_accounts.id) AS denied_permissions
+            FROM admin_accounts WHERE role = 'admin' ORDER BY username
         """).fetchall()
 
 
-def create_admin(username, telegram_id, password):
+def create_admin(username, telegram_id, password, actor_id=None):
     username = normalize_username(username)
     telegram_id = parse_telegram_id(telegram_id) if telegram_id else None
     password_hash = hash_password(password)
@@ -135,6 +115,7 @@ def update_admin(account_id, password=None):
         if not result.rowcount:
             return False
         db.execute("DELETE FROM admin_sessions WHERE account_id = ?", (account_id,))
+        security.audit(db, account_id, "admin_deactivated" if password is None else "admin_password_reset")
         return True
 
 
@@ -146,6 +127,8 @@ def update_admin_telegram(account_id, value):
                 UPDATE admin_accounts SET telegram_id = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ? AND role = 'admin'
             """, (telegram_id, account_id))
+            if updated.rowcount:
+                security.audit(db, account_id, "telegram_unlinked" if telegram_id is None else "telegram_linked")
             return updated.rowcount == 1
     except sqlite3.IntegrityError:
         raise ValueError("That Telegram ID is already linked to an account.") from None
@@ -160,6 +143,8 @@ def reset_owner_password(password):
         """, (password_hash,))
         if result.rowcount != 1:
             raise ValueError("An active Owner account is required.")
+        owner = db.execute("SELECT id FROM admin_accounts WHERE role = 'owner'").fetchone()
+        security.audit(db, owner["id"], "owner_password_reset")
         db.execute("""
             DELETE FROM admin_sessions WHERE account_id IN (
                 SELECT id FROM admin_accounts WHERE role = 'owner'
@@ -167,17 +152,43 @@ def reset_owner_password(password):
         """)
 
 
+def emergency_owner_recovery():
+    with closing(connect_admin()) as db, db:
+        migrate_admin(db)
+        db.execute("BEGIN IMMEDIATE")
+        owner = db.execute("SELECT id FROM admin_accounts WHERE role = 'owner' AND active = 1").fetchone()
+        if owner is None:
+            raise ValueError("An active Owner account is required.")
+        security.remove_factor(db, owner["id"])
+        db.execute("DELETE FROM admin_sessions WHERE account_id = ?", (owner["id"],))
+        security.audit(db, owner["id"], "owner_factor_emergency_reset")
+
+
 def main():
+    from app.database.backup_runtime import live_data_lock
     from getpass import getpass
     import sys
 
-    if sys.argv[1:] != ["reset-owner-password"] or not sys.stdin.isatty():
-        raise SystemExit("Run python -m app.services.admin_auth reset-owner-password in a private terminal.")
+    if not sys.stdin.isatty() or sys.argv[1:] not in (["reset-owner-password"], ["recover-owner-2fa"]):
+        raise SystemExit("Use reset-owner-password or recover-owner-2fa from a private SSH terminal.")
+    if sys.argv[1:] == ["recover-owner-2fa"]:
+        try:
+            if input("Type RESET OWNER 2FA to revoke all Owner sessions and reset 2FA: ") != "RESET OWNER 2FA":
+                raise SystemExit("Recovery cancelled.")
+            with live_data_lock(exclusive=True):
+                emergency_owner_recovery()
+        except (EOFError, KeyboardInterrupt):
+            raise SystemExit("Recovery cancelled.") from None
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
+        print("Owner 2FA and recovery codes were reset. Sign in with the Owner password.")
+        return
     try:
         password = getpass("New Owner password (6–128 characters): ")
         if password != getpass("Confirm Owner password: "):
             raise ValueError("The passwords do not match.")
-        reset_owner_password(password)
+        with live_data_lock(exclusive=True):
+            reset_owner_password(password)
     except (EOFError, KeyboardInterrupt):
         raise SystemExit("Password reset cancelled.") from None
     except ValueError as error:

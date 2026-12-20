@@ -1,0 +1,186 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch, MagicMock
+
+ROOT=Path(__file__).resolve().parents[2]
+def load(name,file):
+    spec=importlib.util.spec_from_file_location(name,ROOT/file)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+setup=load("guided_setup","deploy/public-distribution/setup.py")
+cli=load("hcm_cli","deploy/public-distribution/hcm-manager.py")
+
+class GuidedTests(unittest.TestCase):
+    def test_validation_and_secrets(self):
+        self.assertTrue(setup.DOMAIN.fullmatch("admin.example.com"))
+        for v in ("https://a.example","a.example/path","a;evil.example","-bad.example"):
+            self.assertFalse(setup.DOMAIN.fullmatch(v))
+        self.assertTrue(setup.TOKEN.fullmatch("123456:abcdefghijklmnopqrstuv"))
+        with self.assertRaises(setup.SetupError): setup.env_bytes({"TOKEN":"bad\nINJECT=1"})
+        self.assertNotEqual(setup.caddyfile("a.example","b.example"),"")
+        self.assertIn("respond 404",setup.caddyfile("a.example","b.example"))
+        with patch.object(setup,"secure_prompt",side_effect=["bad","123456:abcdefghijklmnopqrstuv"]):
+            self.assertEqual(setup.ask("token",lambda s:bool(setup.TOKEN.fullmatch(s)),secret=True),
+                             "123456:abcdefghijklmnopqrstuv")
+
+    def exercise(self,fail=False):
+        with tempfile.TemporaryDirectory(dir=ROOT) as td:
+            root=Path(td); base=root/"pkg";base.mkdir()
+            (base/"manifest.sig").write_bytes(b"fixture")
+            names=["release-public.pem","setup.py","manage.py","hcm-manager.py","hcm-cli.sh",
+                   "hcm-update-worker.py","hcm-update.service","hcm-update.path"]
+            for n in names:(base/n).write_text(n)
+            (base/"manifest.json").write_text(json.dumps({"version":"v1.0.0_hcm","files":{n:"0"*64 for n in names}}))
+            paths={"BASE":base,"CONFIG":root/"etc/config","DATA":root/"var/data","QUEUE":root/"var/queue",
+                "STATUS":root/"var/status","BACKUPS":root/"var/backups","UNIT":root/"units",
+                "LIB":root/"lib","RELEASE":root/"release","CLI":root/"bin/hcm"}
+            (root/"etc").mkdir()
+            calls=[]
+            def command(*args,**kw):
+                args=list(map(str,args));calls.append((args,kw))
+                if any(x.endswith("manage.py") for x in args): paths["RELEASE"].mkdir(parents=True)
+                if args[0]=="systemctl" and args[1]=="start" and fail:
+                    raise setup.SetupError("fixture failure")
+                return b""
+            def directory(path,user,mode):
+                path.mkdir(parents=True);path.chmod(mode)
+            original_env_bytes=setup.env_bytes
+            def portable_env(values):
+                return original_env_bytes({k:v.replace(chr(92),"/") for k,v in values.items()})
+            with patch.object(setup,"env_bytes",side_effect=portable_env),patch.multiple(setup,**paths),patch.object(setup,"fresh_paths"),\
+                 patch.object(setup,"command",side_effect=command),patch.object(setup,"owner_dir",side_effect=directory),\
+                 patch.object(setup,"health") as health:
+                if fail:
+                    with self.assertRaises(setup.SetupError):
+                        setup.install(setup.PIN,"a.example","b.example","org/repo","owner","123","a"*20,"123456:"+"x"*24,False,False)
+                    self.assertTrue(any(a[:2]==["systemctl","stop"] for a,_ in calls))
+                    self.assertTrue((paths["CONFIG"]/"service.env").exists())
+                else:
+                    setup.install(setup.PIN,"a.example","b.example","org/repo","owner","123","a"*20,"123456:"+"x"*24,False,False)
+                    cfg=(paths["CONFIG"]/"service.env").read_text()
+                    self.assertIn("GO_ENABLE_TELEGRAM_BOT=0",cfg)
+                    self.assertIn("FERNET_KEY=",cfg)
+                    self.assertTrue(paths["CLI"].exists())
+                    self.assertEqual(health.call_count,3)
+                    bootstrap=next(kw for a,kw in calls if "init-databases" in a)
+                    self.assertNotIn("a"*20," ".join(next(a for a,_ in calls if "init-databases" in a)))
+                    self.assertEqual(bootstrap["data"],b"a"*20+b"\n"+b"a"*20+b"\n")
+                    self.assertTrue(any("release-backup" in a for a,_ in calls))
+            os.umask(0o022)
+    def test_install(self): self.exercise()
+    def test_failure_preserves_state(self): self.exercise(True)
+    def test_exclusive_write(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as td:
+            p=Path(td)/"file";setup.write_new(p,b"first")
+            with self.assertRaises(FileExistsError):setup.write_new(p,b"second")
+            self.assertEqual(p.read_bytes(),b"first")
+
+class CLITests(unittest.TestCase):
+    def test_every_direct_command(self):
+        with patch.object(cli,"root"),patch.object(cli,"service") as service,patch.object(cli,"status") as status,\
+             patch.object(cli,"logs") as logs,patch.object(cli,"check_update") as check,\
+             patch.object(cli,"protected") as protected,patch.object(cli,"domain") as domain,\
+             patch.object(cli,"backup") as backup,patch.object(cli,"restore") as restore,\
+             patch.object(cli,"info") as info,patch.object(cli,"repair") as repair,patch.object(cli,"uninstall") as uninstall:
+            for cmd in cli.COMMANDS: cli.dispatch(cmd)
+            self.assertEqual(service.call_count,3)
+            self.assertEqual(protected.call_count,5)
+            for fn in (status,logs,check,domain,backup,restore,info,repair,uninstall):fn.assert_called_once()
+        with self.assertRaises(cli.Error):cli.dispatch("unknown")
+    def test_menu_mapping(self):
+        self.assertEqual(len(cli.ACTIONS),len(cli.COMMANDS))
+        for i,cmd in enumerate(cli.COMMANDS,1):
+            with patch.object(cli,"status"),patch.object(cli,"dispatch") as dispatch,\
+                 patch.object(cli.sys.stdin,"isatty",return_value=True),patch.object(cli.sys,"argv",["hcm"]),\
+                 patch.object(cli.os,"geteuid",return_value=0,create=True),patch("builtins.input",side_effect=[str(i),"","0"]):
+                cli.main();dispatch.assert_called_once_with(cmd)
+    def test_protected_requires_owner(self):
+        api=MagicMock();api.login.side_effect=cli.Error("denied")
+        with patch.object(cli,"OwnerAPI",return_value=api):
+            with self.assertRaises(cli.Error):cli.protected("update")
+        api.close.assert_called_once()
+        api.post.assert_not_called()
+    def test_signed_update_requires_verified_available(self):
+        api=MagicMock()
+        api.request.return_value={"ready":True}
+        api.post.return_value={"state":"unavailable"}
+        with patch.object(cli,"OwnerAPI",return_value=api):
+            with self.assertRaises(cli.Error):cli.protected("update")
+        api.post.assert_called_once_with("/api/console/releases/check",{})
+    def test_log_redaction(self):
+        import io,contextlib
+        raw=json.dumps({"MESSAGE":"error token=private-test-value","__REALTIME_TIMESTAMP":"1000000"}).encode()
+        with patch.object(cli,"run",return_value=raw),contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.logs()
+        self.assertNotIn("private-test-value",out.getvalue())
+    def test_rollback_requires_previous(self):
+        api=MagicMock();api.request.return_value={"ready":True,"progress":{"state":"idle"}}
+        with patch.object(cli,"OwnerAPI",return_value=api):
+            with self.assertRaises(cli.Error):cli.protected("rollback")
+        api.post.assert_not_called()
+
+class WorkflowTests(unittest.TestCase):
+    def test_service_confirmation(self):
+        with patch.object(cli,"confirm",side_effect=cli.Error("cancelled")),patch.object(cli,"run") as run:
+            with self.assertRaises(cli.Error): cli.service("stop")
+            run.assert_not_called()
+        with patch.object(cli,"run") as run,patch.object(cli,"state",return_value="active"):
+            cli.service("start")
+            run.assert_called_once_with("systemctl","start","hcm-go.service")
+    def test_signed_update_and_rollback_requests(self):
+        for action,worker,release,target in (
+            ("update",{"ready":True},{"state":"available","latest":"v1.1.0_hcm"},"v1.1.0_hcm"),
+            ("rollback",{"ready":True,"progress":{"state":"completed","previous":"v1.0.0_hcm"}},None,"v1.0.0_hcm")):
+            api=MagicMock()
+            api.request.return_value=worker
+            if release: api.post.side_effect=[release,{}]
+            with patch.object(cli,"OwnerAPI",return_value=api),patch.object(cli,"confirm"):
+                cli.protected(action)
+            api.post.assert_called_with("/api/console/releases/job",{"action":action,"version":target})
+            api.close.assert_called_once()
+    def test_admin_and_emergency(self):
+        api=MagicMock()
+        with patch.object(cli,"OwnerAPI",return_value=api),patch.object(cli,"secret",return_value="fixture-password-123456"):
+            cli.protected("admin")
+        api.post.assert_called_once_with("/api/console/password",{"password":"fixture-password-123456","confirm":"fixture-password-123456"})
+        api=MagicMock();api.request.return_value={"GlobalStop":False,"StopRevision":4}
+        with patch.object(cli,"OwnerAPI",return_value=api),patch("builtins.input",return_value="fixture"),patch.object(cli,"confirm"):
+            cli.protected("emergency-stop")
+        api.post.assert_called_once_with("/api/health/global/stop",{"revision":4,"confirm":"STOP global","reason":"fixture"})
+    def test_telegram_uses_existing_revision(self):
+        api=MagicMock();api.request.return_value={"reminder_minutes":15,"low_quota_percent":10,"revision":2}
+        with patch.object(cli,"OwnerAPI",return_value=api),patch.object(cli,"secret",return_value=""),patch.object(cli,"confirm"),patch.object(cli,"config",return_value={}),patch.object(cli,"save_config"),patch("builtins.input",side_effect=["keep","no"]):
+            cli.protected("telegram")
+        api.post.assert_called_once_with("/api/console/bot-settings",{"token":"","reminder_minutes":15,"low_quota_percent":10,"revision":2})
+    def test_backup_restarts_after_failure(self):
+        calls=[]
+        def run(*args,**kw):
+            calls.append((args,kw))
+            if "release-backup" in args: raise cli.Error("fixture failure")
+            return b""
+        with patch.object(cli,"config",return_value={"BACKUP_ENCRYPTION_KEY":"fixture-only"}),patch.object(cli,"version",return_value="v1.0.0_hcm"),patch.object(cli,"confirm"),patch.object(cli,"state",return_value="active"),patch.object(cli,"run",side_effect=run):
+            with self.assertRaises(cli.Error): cli.backup()
+        self.assertEqual(calls[-1][0],("systemctl","start","hcm-go.service"))
+        self.assertNotIn("fixture-only",str(calls[-2][0]))
+    def test_restore_failure_leaves_service_stopped(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as td:
+            archive=Path(td)/"backup.enc";archive.write_bytes(b"fixture")
+            calls=[]
+            def run(*args,**kw):
+                calls.append(args)
+                if "restore-start" in args: raise cli.Error("fixture failure")
+                return b""
+            with patch.object(cli,"config",return_value={"BACKUP_ENCRYPTION_KEY":"fixture-only"}),patch.object(cli,"version",return_value="v1.0.0_hcm"),patch.object(cli,"confirm"),patch("builtins.input",return_value=str(archive)),patch.object(cli,"run",side_effect=run):
+                with self.assertRaises(cli.Error): cli.restore()
+            self.assertFalse(any("start" in a for a in calls))
+    def test_external_domain_never_changes_services(self):
+        with patch.object(cli,"config",return_value={}),patch.object(cli,"managed_https",return_value=False),patch.object(cli,"run") as run:
+            with self.assertRaises(cli.Error): cli.domain()
+            run.assert_not_called()
+
+if __name__=="__main__":unittest.main()
+

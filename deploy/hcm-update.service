@@ -1,0 +1,15 @@
+[Unit]
+Description=Verify and apply an authorized HCM release
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/hcm-go/service.env
+ExecStart=/usr/bin/python3 /usr/local/libexec/hcm-update-worker.py
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/hcm-go /var/lib/hcm-update-queue /var/lib/hcm-update-status /var/lib/hcm-update-backups /run/lock

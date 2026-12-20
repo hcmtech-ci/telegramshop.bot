@@ -1,0 +1,160 @@
+/* Shared management layout. Use only on management pages, not the dashboard. */
+.management-page-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:var(--vpn-toolbar,8px)}
+.management-page-toolbar h1{margin:0 auto 0 0;font-size:clamp(1.35rem,2vw,1.75rem)}
+.management-title-actions,.management-action-bar,.management-filter-fields,.management-view-switcher{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.management-title-actions{margin-left:auto}
+.management-page-toolbar .management-labeled[data-variant=primary]{background:color-mix(in srgb,var(--page-accent,var(--accent)) 65%,#22234a);border-color:transparent;color:#fff}
+.management-action-bar{margin:0 0 var(--vpn-gap,10px);min-width:0}
+.management-action-bar .vpn-status{margin:0;padding-left:10px;border-left:1px solid var(--line)}
+.management-view-switcher{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.management-view-switcher button{border:0;background:transparent;color:var(--text)}
+.management-view-switcher button[aria-pressed=true]{background:color-mix(in srgb,var(--page-accent,var(--accent)) 17%,var(--surface));color:var(--text)}
+.management-view-switcher .ui-icon,.management-icon,.management-overflow .ui-icon{width:19px;height:19px;flex:none}
+.management-filter-toolbar{display:grid;gap:6px;margin-bottom:var(--vpn-gap,10px)}
+.management-filter-fields{min-width:0}
+.management-filter-fields label{display:grid;gap:3px;min-width:0;color:var(--muted);font-size:.86rem}
+.management-filter-fields input,.management-filter-fields select{min-width:0;max-width:100%;color:var(--text)}
+.management-filter-fields input[type=search]{flex:1 1 160px}
+.management-overflow{position:relative;margin-left:auto;z-index:1}
+.management-overflow[open]{z-index:3}
+.management-overflow summary{display:grid;place-items:center;list-style:none;cursor:pointer;border-radius:8px;min-width:44px;min-height:44px}
+.management-overflow summary::-webkit-details-marker{display:none}
+.management-overflow summary:hover,.management-overflow[open] summary{background:var(--btn-hover)}
+.management-overflow summary:focus-visible{outline:3px solid var(--focus)}
+.management-overflow-items{position:absolute;right:0;top:100%;display:grid;width:max-content;min-width:180px;max-width:calc(100vw - 24px);padding:4px;border:1px solid var(--line);border-radius:9px;background:var(--surface);box-shadow:0 4px 12px #0002}
+.management-overflow-items > button[data-variant]{display:flex;align-items:center;justify-content:flex-start;
+ text-align:left;gap:9px;width:100%;min-height:36px;padding:6px 9px;border-radius:6px}
+.management-overflow-items .management-action-label{flex:1;min-width:0;overflow-wrap:anywhere}
+.management-overflow-items .ui-icon{flex:none}
+.management-danger{color:var(--danger)}
+.vpn-table-wrap:has(.management-overflow[open]){overflow:visible}
+@media(max-width:720px){
+ .management-page-toolbar{gap:6px}
+ .management-title-actions{gap:4px}
+ .management-page-toolbar button,.management-action-bar button,.management-filter-toolbar button,.management-overflow button{min-height:44px;min-width:44px}
+ .management-view-switcher{gap:0;padding:2px}
+ .management-view-switcher button{padding-inline:8px}
+ .management-filter-fields{gap:6px}
+ .management-action-bar .vpn-status{padding-left:6px}
+}
+@media(max-width:390px){
+ .management-filter-toolbar .management-labeled .button-label{display:none}
+ .management-filter-toolbar .management-labeled{width:44px;padding:4px}
+}
+/* Narrow management pages keep full-sized text and touch targets. */
+@media(max-width:480px){
+ .management-page-toolbar{flex-wrap:nowrap;gap:6px;align-items:center}
+ .management-page-toolbar h1{min-width:0;overflow-wrap:anywhere;line-height:1.2}
+ .management-title-actions{flex:none;flex-wrap:nowrap;gap:4px}
+ .management-title-actions .management-mobile-icon{width:44px;min-width:44px;min-height:44px;padding:0;justify-content:center}
+ .management-mobile-icon .button-label{display:none}
+ .management-action-bar,.management-filter-toolbar{margin-bottom:6px}
+ .vpn-workspace :is(.vpn-group-card,.vpn-panel-card,.vpn-inbound-card,.vpn-client-card){padding:clamp(8px,var(--vpn-pad,10px),14px);gap:4px;min-height:0;align-content:start}
+ .vpn-workspace :is(.vpn-group-grid,.vpn-panel-grid,.vpn-inbound-grid,.vpn-client-grid){gap:min(var(--vpn-gap,8px),8px)}
+ .vpn-workspace :is(.vpn-card-head,.vpn-client-head){gap:4px 6px}
+ .vpn-workspace :is(.vpn-context,.vpn-cell,.vpn-actions){margin:0}
+ .vpn-workspace :is(.vpn-capacity,.vpn-usage){gap:3px}
+ .vpn-workspace .vpn-group-card{position:relative}
+ .vpn-workspace .vpn-group-card .vpn-card-head{padding-right:40px;min-height:36px}
+ .vpn-workspace .vpn-group-card .vpn-card-menu{position:absolute;right:4px;top:4px;margin:0}
+ .vpn-workspace .vpn-group-card .vpn-card-title{min-height:44px}
+ .vpn-workspace .vpn-group-card .vpn-group-meta{gap:6px;position:static}
+ .vpn-workspace .vpn-group-card .vpn-capacity{display:flex;flex-wrap:wrap;align-items:center;gap:3px 8px}
+ .vpn-workspace .vpn-group-card .vpn-capacity .capacity-track{order:1;flex-basis:100%}
+ .vpn-workspace .vpn-group-card .vpn-capacity .vpn-context{margin-left:auto}
+ .vpn-workspace .vpn-panel-card .vpn-actions{justify-content:flex-start}
+}
+/* Slim visual segments retain larger interactive areas on touch screens. */
+.management-action-bar:has(.management-view-switcher){align-items:center;gap:8px}
+.management-action-bar .vpn-status{padding-left:8px;line-height:1.3}
+.management-view-switcher{gap:2px;padding:2px;border-radius:7px;flex-wrap:nowrap;flex:none}
+.vpn-workspace .management-view-switcher button,.vpn-workspace .management-view-switcher button[aria-pressed=true]{background:transparent;border:0;color:var(--text);min-height:28px;min-width:28px;padding:0;border-radius:5px}
+.management-view-face{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:3px 7px;border-radius:5px;font-size:.85rem;line-height:1.2}
+.management-view-switcher button[aria-pressed=true] .management-view-face{background:color-mix(in srgb,var(--page-accent,var(--accent)) 14%,var(--surface))}
+.management-view-switcher .ui-icon{width:16px;height:16px}
+@media(max-width:720px){
+ .management-view-switcher{gap:0;padding:0 2px}
+ .vpn-workspace .management-view-switcher button,.vpn-workspace .management-view-switcher button[aria-pressed=true]{min-width:44px;min-height:44px;padding:0}
+ .management-view-face{padding:4px 8px}
+ .management-view-label{display:none}
+}
+
+/* Search lives with page actions; mobile expands a single anchored panel. */
+.management-page-toolbar{position:relative}
+.management-search-control{position:relative;min-width:0}
+.management-search-form{display:flex;align-items:center;gap:3px}
+.management-search-form input{width:clamp(120px,15vw,240px);min-width:0;min-height:36px;padding:5px 10px;border-radius:8px}
+.management-search-form button,.management-search-control>button,.management-title-actions .management-header-filter{min-height:36px;min-width:36px;width:36px;padding:4px}
+.management-search-form .ui-icon,.management-search-control>button .ui-icon{width:18px;height:18px}
+.management-search-control>button{display:none}
+.management-filter-toolbar:not(:has(.management-filter-fields > *)):not(:has(> :not(.management-filter-fields))){display:none}
+@media(max-width:720px){
+ .management-search-control>button{display:inline-flex;min-width:44px;min-height:44px;width:44px}
+ .management-title-actions .management-header-filter,.management-search-form button{min-width:44px;min-height:44px;width:44px}
+ .management-search-control{position:static}
+ .management-search-form{display:none;position:absolute;right:0;top:calc(100% + 6px);z-index:8;width:min(340px,100%);padding:6px;border:1px solid var(--line);border-radius:10px;background:var(--surface);box-shadow:0 4px 14px #0002}
+ .management-search-control.search-open .management-search-form{display:flex}
+ .management-search-form input{flex:1;width:0;min-height:44px}
+ .management-search-control .search-has-value{background:color-mix(in srgb,var(--page-accent,var(--accent)) 15%,var(--surface))}
+ .management-page-toolbar .management-title-actions{flex-wrap:nowrap;gap:4px}
+}
+
+.management-search-form input::-webkit-search-cancel-button{display:none}
+
+@media(min-width:721px){
+ .management-search-form:has(input:placeholder-shown) button[aria-label="Clear search"]{display:none}
+}
+
+/* Shared refresh status stays beside the refresh action. */
+.management-freshness{display:inline-flex;align-items:center;gap:2px;min-width:0;position:relative;flex:none}
+.freshness-info{position:relative;flex:none}
+.freshness-info summary{display:flex;align-items:center;gap:4px;min-height:32px;padding:3px 6px;cursor:pointer;list-style:none;color:var(--muted);font-size:.78rem;border-radius:7px}
+.freshness-info summary::-webkit-details-marker{display:none}
+.freshness-symbol{display:grid;place-items:center;width:17px;height:17px;border:1px solid currentColor;border-radius:50%;font-weight:700;line-height:1}
+.freshness-info summary:hover,.freshness-info[open] summary{background:var(--surface);color:var(--text)}
+.freshness-popover{position:absolute;right:0;top:calc(100% + 4px);z-index:20;width:min(245px,75vw);padding:10px 12px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:9px;box-shadow:0 4px 14px #0002;font-size:.85rem}
+.freshness-popover p{margin:4px 0 0}
+.management-title-actions .management-freshness{order:1}
+@media(max-width:720px){
+ .freshness-info summary{min-width:44px;min-height:44px;justify-content:center;padding:0}
+ .freshness-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
+
+.freshness-mobile-refresh{display:none}
+.freshness-popover>button{display:none}
+@media(max-width:720px){
+ .management-freshness>button{display:none}
+ .freshness-mobile-refresh{display:inline-flex}
+ .freshness-info summary{position:relative}
+ .freshness-info .freshness-symbol{position:absolute;top:2px;right:2px;width:14px;height:14px;font-size:10px;background:var(--surface)}
+ .freshness-popover>button{display:inline-flex;margin-top:8px;min-height:44px}
+}
+
+/* Shared subnavigation, used by management workspaces. */
+.compact-underline-tabs{display:flex;align-items:stretch;gap:4px;max-width:100%;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;border-bottom:1px solid var(--line)}
+.compact-underline-tabs::-webkit-scrollbar{display:none}
+.compact-underline-tabs .compact-underline-tab{position:relative;flex:none;min-height:36px;padding:5px 10px;border:0;border-radius:6px 6px 0 0;background:transparent;color:var(--muted);font-size:.9rem;white-space:nowrap}
+.compact-underline-tabs .compact-underline-tab[aria-selected=true]{color:var(--text);font-weight:650}
+.compact-underline-tabs .compact-underline-tab[aria-selected=true]::after{content:"";position:absolute;left:8px;right:8px;bottom:0;height:2px;border-radius:2px;background:var(--page-accent,var(--accent))}
+.compact-underline-tabs .compact-underline-tab:focus-visible{outline-offset:-3px}
+.compact-underline-tabs .tab-compact-label{display:none}
+@media(max-width:720px){
+ .compact-underline-tabs .compact-underline-tab{min-height:44px;padding:6px 10px}
+ .compact-underline-tabs .tab-full-label{display:none}
+ .compact-underline-tabs .tab-compact-label{display:inline}
+}
+@media(prefers-reduced-motion:reduce){.compact-underline-tabs *{transition:none!important}}
+
+.compact-tabs-more{display:none}
+@media(max-width:720px){
+ .compact-underline-tabs:has(.compact-tabs-more){overflow:visible}
+ .compact-underline-tabs .tab-in-more{display:none}
+ .compact-tabs-more{display:block;position:relative;flex:none}
+ .compact-tabs-more>summary{display:flex;align-items:center;min-height:44px;padding:6px 10px;list-style:none;cursor:pointer;color:var(--muted);font-size:.9rem;white-space:nowrap;position:relative}
+ .compact-tabs-more>summary::-webkit-details-marker{display:none}
+ .compact-tabs-more[data-active=true]>summary{color:var(--text);font-weight:650}
+ .compact-tabs-more[data-active=true]>summary::after{content:"";position:absolute;left:8px;right:8px;bottom:0;height:2px;background:var(--page-accent,var(--accent));border-radius:2px}
+ .compact-tabs-menu{position:absolute;z-index:15;right:0;top:100%;display:grid;min-width:165px;padding:4px;background:var(--surface);border:1px solid var(--line);border-radius:9px;box-shadow:0 4px 14px #0002}
+ .compact-tabs-menu button{min-height:44px;text-align:left;justify-content:flex-start;border:0;border-radius:6px;background:transparent;color:var(--text);padding:6px 10px}
+ .compact-tabs-menu button[aria-pressed=true]{background:color-mix(in srgb,var(--page-accent,var(--accent)) 14%,var(--surface));font-weight:650}
+}

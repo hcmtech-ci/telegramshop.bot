@@ -1,0 +1,28 @@
+name: Prepare public release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Signed release tag
+        required: true
+permissions:
+  contents: write
+jobs:
+  draft:
+    environment: release-owner-approval
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify offline-signed assets
+        env:
+          VERSION: ${{ inputs.version }}
+          PIN: ${{ vars.HCM_RELEASE_KEY_SHA256 }}
+        run: |
+          test "$(sha256sum release-public.pem | cut -d" " -f1)" = "$PIN"
+          python3 verify-assets.py "release-assets/$VERSION" --version "$VERSION" --pin "$PIN"
+      - name: Create draft from verified assets
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$VERSION" release-assets/"$VERSION"/* --draft --verify-tag --title "$VERSION" --notes-file "release-assets/$VERSION/RELEASE-NOTES.md"

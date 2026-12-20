@@ -1,0 +1,57 @@
+/* Shared metric grids: bounded columns avoid stretching sparse summaries. */
+.compact-metric-grid {
+ display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+ gap:var(--hc-card-gap,10px); align-items:stretch;
+}
+.compact-metric-grid > * {min-width:0}
+.compact-metric-grid[data-layout=pair] {grid-template-columns:repeat(2,minmax(0,1fr))}
+.dashboard .dashboard-headlines,
+.dashboard .dash-section .compact-metric-grid,
+.dashboard .secondary-metrics .compact-metric-grid {
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--hc-card-gap,10px);
+}
+.dashboard .dash-grid {display:flex;flex-direction:column}
+.dashboard-business-grid {display:grid;grid-template-columns:minmax(0,1fr);gap:18px;align-items:start}
+.dashboard-business-grid > .dash-section {min-width:0}
+.dashboard .compact-metric-grid > .dash-card {
+ min-height:0;align-self:stretch;overflow-wrap:anywhere;
+ padding:var(--hc-card-pad,12px);border-radius:var(--hc-card-radius,12px);
+}
+.dashboard .compact-metric-grid > .dash-card h3 {padding-right:30px}
+.shop-metric-summary {margin:0 0 16px}
+.shop-summary-card {
+ padding:var(--hc-card-pad,12px);display:flex;flex-direction:column;
+ align-items:flex-start;gap:6px;border-radius:12px;
+ --metric-tone:var(--state-success,#166534);
+ background:color-mix(in srgb,var(--surface),var(--metric-tone) 7%);
+ border:1px solid color-mix(in srgb,var(--metric-tone) 24%,var(--line));
+}
+.shop-summary-card[data-tone=warning] {--metric-tone:var(--state-warning,#92400e)}
+.shop-summary-card h3 {margin:0;font-size:.9rem;font-weight:600;color:var(--text)}
+.shop-summary-card .metric-value {font-size:clamp(1.1rem,1.5vw,1.45rem);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+@container (min-width:640px) {
+ .dashboard .dashboard-headlines,
+ .dashboard .dash-section .compact-metric-grid,
+ .dashboard .secondary-metrics .compact-metric-grid {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@container (min-width:950px) {
+ .dashboard .dashboard-headlines,
+ .dashboard .dash-section .compact-metric-grid,
+ .dashboard .secondary-metrics .compact-metric-grid {grid-template-columns:repeat(4,minmax(0,1fr))}
+ .dashboard-business-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .dashboard .dashboard-business-grid .compact-metric-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:720px) {
+ .compact-metric-grid {gap:8px}
+ .dashboard .compact-metric-grid > .dash-card {padding:clamp(8px,var(--hc-card-pad,10px),14px)}
+}
+@media(max-width:340px) {
+ .dashboard .compact-metric-grid > .dash-card h3 {padding-right:24px}
+}
+
+/* Keep text surfaces legible even over bright or dark wallpapers. */
+:root[data-glass=true] .dashboard .compact-metric-grid > .dash-card {
+ background:color-mix(in srgb,color-mix(in srgb,var(--surface),var(--card-accent) var(--tint)) max(96%,var(--glass-alpha)),transparent);
+}
+
+.dashboard .dash-card .capacity-badge {align-self:flex-start}

@@ -1,0 +1,96 @@
+/* Shared presentation for existing Admin drawer forms. Detail drawers and
+   filter sheets retain their existing layouts. Native dialogs keep focus
+   trapping, Escape behavior and the existing submit handlers. */
+dialog.vpn-drawer:has(form.vpn-form, form.free-renewal-form):not(.vpn-filter-sheet,.free-renewal-dialog){
+ position:fixed;inset:0;margin:auto;box-sizing:border-box;
+ width:min(640px,calc(100vw - 32px));max-width:calc(100vw - 32px);
+ height:fit-content;max-height:calc(100dvh - 32px);
+ padding:0;overflow:auto;overscroll-behavior:contain;
+ border:1px solid var(--line);border-radius:14px;
+ background:var(--surface);color:var(--text);
+}
+dialog.vpn-drawer:has(form.vpn-form, form.free-renewal-form):not(.vpn-filter-sheet,.free-renewal-dialog)::backdrop{
+ background:rgb(4 14 25 / .58);
+}
+dialog.vpn-drawer:has(form.vpn-form, form.free-renewal-form):not(.vpn-filter-sheet,.free-renewal-dialog)>h2{
+ margin:0;padding:16px 62px 14px 20px;border-bottom:1px solid var(--line);
+ font-size:1.25rem;line-height:1.4;overflow-wrap:anywhere;
+}
+dialog.vpn-drawer:has(form.vpn-form, form.free-renewal-form):not(.vpn-filter-sheet,.free-renewal-dialog)>button:last-child{
+ position:absolute;top:6px;right:8px;margin:0;width:44px;height:44px;
+ min-width:44px;min-height:44px;padding:0;font-size:0;
+ background:transparent;border:0;color:var(--muted);
+}
+dialog.vpn-drawer:has(form.vpn-form, form.free-renewal-form):not(.vpn-filter-sheet,.free-renewal-dialog)>button:last-child::after{
+ content:'×';font-size:1.65rem;line-height:1;
+}
+dialog.vpn-drawer:has(form.vpn-form, form.free-renewal-form):not(.vpn-filter-sheet,.free-renewal-dialog)>.vpn-drawer-content{
+ padding:16px 20px 18px;min-width:0;
+}
+dialog.vpn-drawer .vpn-form{min-width:0;gap:12px}
+dialog.vpn-drawer .vpn-form :is(label,input,select,textarea){min-width:0;max-width:100%}
+dialog.vpn-drawer .vpn-form :is(input:not([type=checkbox]):not([type=radio]),select,textarea){width:100%;box-sizing:border-box}
+dialog.vpn-drawer .vpn-form textarea{resize:vertical}
+@media(min-width:640px){
+ dialog.vpn-drawer .vpn-form:has(>label + label){
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;
+ }
+ dialog.vpn-drawer .vpn-form:has(>label + label)>:not(label),
+ dialog.vpn-drawer .vpn-form:has(>label + label)>label:has(textarea,input[type=file]){
+  grid-column:1/-1;
+ }
+ dialog.vpn-drawer .vpn-form:has(>label + label)>button[type=submit]{
+  justify-self:end;
+ }
+}
+@media(max-width:639px){
+ dialog.vpn-drawer:has(form.vpn-form, form.free-renewal-form):not(.vpn-filter-sheet,.free-renewal-dialog){
+  width:calc(100vw - 16px);max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);
+ }
+ dialog.vpn-drawer:has(form.vpn-form, form.free-renewal-form):not(.vpn-filter-sheet,.free-renewal-dialog)>h2{
+  padding:12px 54px 12px 14px;
+ }
+ dialog.vpn-drawer:has(form.vpn-form, form.free-renewal-form):not(.vpn-filter-sheet,.free-renewal-dialog)>.vpn-drawer-content{
+  padding:12px 14px max(14px,env(safe-area-inset-bottom));
+ }
+ dialog.vpn-drawer .vpn-form :is(button,input,select,textarea){min-height:44px}
+}
+/* Shared form refinements. Keep sensitive fields readable at every width. */
+dialog.vpn-drawer .vpn-form>label:has(> :is([name=management_url],[name=credential],input[type=password],input[type=url])){
+ grid-column:1/-1
+}
+/* The header stays visible while the form body scrolls. */
+dialog.vpn-drawer[open]:has(> .vpn-drawer-content form.vpn-form):not(.vpn-filter-sheet,.free-renewal-dialog){
+ display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden
+}
+dialog.vpn-drawer:has(form.vpn-form):not(.vpn-filter-sheet,.free-renewal-dialog)>.vpn-drawer-content{
+ min-height:0;overflow:auto;overscroll-behavior:contain
+}
+#appearance[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;max-height:calc(100dvh - 16px);overflow:hidden}
+#appearance .appearance-fields{overflow:auto;min-height:0;overscroll-behavior:contain}
+#appearance>form{margin-top:0;padding-top:10px;border-top:1px solid var(--line)}
+@media(max-width:639px){
+ dialog.vpn-drawer .vpn-form>button[type=submit]{
+  position:sticky;bottom:0;z-index:1;align-self:stretch;
+  width:100%;min-height:44px;margin-top:4px;
+  box-shadow:0 -5px 0 5px var(--surface)
+ }
+ #appearance>form{display:flex;flex-wrap:nowrap}
+ #appearance>form button{flex:1;min-width:0}
+}
+
+/* Consistent editable dialog actions, with space after the last field. */
+dialog.vpn-drawer .vpn-form>label:has(> [name=name]):has(~ label > [name=management_url]){grid-column:1/-1}
+.admin-form-actions{
+ grid-column:1/-1;display:flex;justify-content:flex-end;gap:8px;
+ padding:12px 0 0;border-top:1px solid var(--line);background:var(--surface)
+}
+.admin-form-actions button{min-height:44px}
+@media(max-width:639px){
+ dialog.vpn-drawer .vpn-form>.admin-form-actions{
+  position:sticky;bottom:0;z-index:2;
+  padding:10px 0 max(4px,env(safe-area-inset-bottom));
+  box-shadow:0 -5px 0 5px var(--surface)
+ }
+ .admin-form-actions button{flex:1;min-width:0}
+}

@@ -1,17 +1,23 @@
 """Customer Mini App routes, restricted to the separately configured HTTPS origin."""
 
 import asyncio
+from html import escape
 import os
 from pathlib import Path
 import re
 import sqlite3
+from string import Template
 
 from aiohttp import web
 
 from app.config.mini_app import MiniAppConfig
 from app.database import customer_shop as shop, mini_app as store, renewals
 from app.database.admin_accounts import telegram_admin
+from app.database.branding import display_names
 from app.services.mini_app_auth import telegram_customer
+from app.services import key_usage
+from app.services.permissions import allows
+from app.panels_web import PANEL_REQUESTS
 from app.services.shop_order_notice import notify_order, order_payment
 from app.support_web import SUPPORT_BOT
 
@@ -62,9 +68,9 @@ async def handle_customer(request, handler):
 
 
 def customer_state(user_id):
-    is_admin = telegram_admin(user_id) is not None
-    user, blocked = store.access_state(user_id, is_admin)
-    return user, blocked, is_admin
+    actor = telegram_admin(user_id)
+    user, blocked = store.access_state(user_id, allows(actor, "admin"))
+    return user, blocked, allows(actor, "keys")
 
 
 async def customer(request):
@@ -79,6 +85,7 @@ async def customer(request):
     user, blocked, is_admin = await asyncio.to_thread(customer_state, verified["id"])
     if blocked:
         raise CustomerError(403, blocked)
+    request["verified_telegram_user"] = verified
     return verified["id"], user, is_admin
 
 
@@ -88,7 +95,11 @@ def asset(name, content_type):
 
 @routes.get("/mini")
 async def shell(request):
-    return asset("index.html", "text/html")
+    names = await asyncio.to_thread(display_names)
+    markup = Template((ASSETS / "index.html").read_text(encoding="utf-8"))
+    return web.Response(text=markup.substitute(shop_name=escape(names["shop_name"]),
+                                                mini_app_name=escape(names["mini_app_name"])),
+                        content_type="text/html")
 
 
 @routes.get("/mini/shop.css")
@@ -103,11 +114,15 @@ async def browser_code(request):
 
 @routes.get("/mini/api/session")
 async def session(request):
-    _, user, is_admin = await customer(request)
+    user_id, user, is_admin = await customer(request)
+    telegram_user = request["verified_telegram_user"]
+    display_name = " ".join(telegram_user[field].strip() for field in ("first_name", "last_name")
+                            if isinstance(telegram_user.get(field), str) and telegram_user[field].strip())
     return web.json_response({
         "name": user["name"] if user else None, "balance": str(user["balance"]) if user else "0",
         "admin_free": is_admin, "registered": user is not None,
         "bot_username": request.app[CONFIG].bot_username,
+        "telegram_name": display_name or None, "telegram_id": str(user_id),
     })
 
 
@@ -118,8 +133,19 @@ async def section(request):
     if not re.fullmatch(r"[0-9]{1,9}", offset):
         raise CustomerError(400, "invalid")
     offset = int(offset)
-    items, more = await asyncio.to_thread(store.section_data, request.match_info["section"],
-                                          user_id, user["name"] if user else None, offset)
+    section_name = request.match_info["section"]
+    items, more = await asyncio.to_thread(store.section_data, section_name, user_id,
+                                          user["name"] if user else None, offset)
+    if section_name == "keys":
+        async def read_usage(item):
+            async def fetch():
+                async with request.app[PANEL_REQUESTS]:
+                    return await key_usage.current(user_id, item["kind"], int(item["id"]))
+            try:
+                item["usage"] = await asyncio.wait_for(fetch(), timeout=10)
+            except asyncio.TimeoutError:
+                item["usage"] = None
+        await asyncio.gather(*(read_usage(item) for item in items))
     return web.json_response({"items": items, "next": offset + store.PAGE if more else None})
 
 

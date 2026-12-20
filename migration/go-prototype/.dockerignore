@@ -1,0 +1,10 @@
+*
+!go.mod
+!go.sum
+!*.go
+*_test.go
+!hcm-version.txt
+!console-ui/
+!console-ui/**
+!mini-ui/
+!mini-ui/**

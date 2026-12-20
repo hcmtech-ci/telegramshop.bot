@@ -1,0 +1,30 @@
+/* Shared compact status summary and modal sheet. */
+.compact-status-bar{min-width:0}
+.status-summary-rows{display:flex;align-items:center;flex-wrap:wrap;margin:0;gap:0}
+.status-summary-row{display:flex;align-items:center;gap:9px;padding:5px 14px;border-right:1px solid var(--line)}
+.status-summary-row:first-child{padding-left:0}
+.status-summary-row:last-child{border-right:0}
+.status-summary-row dt{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:.9rem}
+.status-summary-row dd{margin:0;font-weight:650;font-variant-numeric:tabular-nums}
+.status-dot{display:inline-block;width:10px;height:10px;flex:none;border-radius:50%;background:var(--muted)}
+.status-dot[data-tone=pending]{background:#d97706}
+.status-dot[data-tone=processing]{background:#3b82f6}
+.status-dot[data-tone=failed]{background:#dc2626}
+.status-dot[data-tone=recovery]{background:#f97316}
+.status-bar-trigger{display:none}
+.status-summary-sheet{width:min(420px,calc(100% - 24px));max-height:85dvh;padding:16px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:14px}
+.status-summary-sheet::backdrop{background:#0007}
+.status-sheet-header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.status-sheet-header h2{font-size:1.15rem;margin:0}
+.status-sheet-close{min-width:44px;min-height:44px;border:0;background:transparent;color:var(--text);font-size:1.5rem}
+.status-summary-sheet .status-summary-rows{display:grid}
+.status-summary-sheet .status-summary-row{justify-content:space-between;padding:12px 0;border:0;border-bottom:1px solid var(--line)}
+.status-summary-sheet .status-summary-row:last-child{border:0}
+@media(max-width:720px){
+ .status-bar-desktop{display:none}
+ .status-bar-trigger{display:inline-flex;align-items:center;gap:5px;min-height:44px;padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font-size:.9rem}
+ .status-bar-trigger::after{content:'⌄';font-size:1rem}
+ .status-summary-sheet{position:fixed;inset:auto 0 0;margin:0;width:100%;max-width:none;border-radius:16px 16px 0 0;padding:14px 16px max(16px,env(safe-area-inset-bottom))}
+}
+
+.status-bar-trigger .status-dot{width:15px;height:15px;display:inline-grid;place-items:center;color:#fff;font-size:11px;font-weight:700;line-height:1}

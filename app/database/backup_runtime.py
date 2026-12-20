@@ -59,7 +59,15 @@ def local_lock(path, exclusive=False):
 def live_data_lock(exclusive=False):
     path = data_paths()["shop.sqlite3"].parent
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return local_lock(path / ".shop-runtime.sqlite3", exclusive=exclusive)
+    return guarded_runtime(path, exclusive)
+
+
+@contextmanager
+def guarded_runtime(path, exclusive):
+    with local_lock(path / ".shop-runtime.sqlite3", exclusive=exclusive):
+        if os.path.lexists(path / ".shop-restore-in-progress"):
+            raise BackupError("An interrupted Go restore requires offline recovery before startup.")
+        yield
 
 
 def write_encrypted(path, content):

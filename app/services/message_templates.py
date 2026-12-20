@@ -38,7 +38,7 @@ SAMPLES = {
     "panel_name": "နမူနာ Panel", "plan_name": "နမူနာ Plan", "quota": "10 GB", "data_quota": "10 GB",
     "days": "30", "hours": "36", "amount": "၅,၀၀၀ ကျပ်", "inbound": "နမူနာ Inbound",
     "devices": "2", "term": "30 ရက်", "subscription_link": "https://example.invalid/sub/sample",
-    "expiry": "2030-01-02 12:00 UTC", "expiry_date": "2030-01-02 12:00 UTC",
+    "expiry": "2030-01-02 12:00 UTC", "remaining": "6 GB", "expiry_date": "2030-01-02 12:00 UTC",
     "timestamp": "2030-01-01 12:00 UTC", "plans": "နမူနာ Plan • 10 GB • 30 ရက်",
     "plan": "နမူနာ Plan • 10 GB • 30 ရက်", "details": "နမူနာအချက်အလက်", "payment": "ပေးချေငွေ: ၅,၀၀၀ ကျပ်",
     "text": "နမူနာစာသား", "caption": "နမူနာပုံစာ", "error": "နမူနာအမှား",
@@ -148,6 +148,11 @@ def fill(key, body, values):
     return FIELD.sub(lambda match: replacements[match[1]], body)
 
 
+def template_bodies():
+    with closing(connect()) as db:
+        return dict(db.execute("SELECT template_key, body FROM bot_message_templates").fetchall())
+
+
 def template_record(key):
     with closing(connect()) as db:
         saved = db.execute("SELECT body, revision FROM bot_message_templates WHERE template_key = ?",
@@ -169,6 +174,10 @@ def message(key, **values):
     if key not in HTML_HEADINGS:
         return text
     first, separator, rest = text.partition("\n")
+    if key == "welcome" and first == DEFAULTS["welcome"][1].partition("\n")[0] and values.get("shop_name"):
+        # Apply shop branding to the stock heading while leaving custom headings intact.
+        first = f'💎 {values["shop_name"]}'
+        rest = truncate(rest, delivery_limit(key) - size(first) - size(separator))
     return f"<b>{escape(first)}</b>{separator}{escape(rest)}" if first else escape(text)
 
 

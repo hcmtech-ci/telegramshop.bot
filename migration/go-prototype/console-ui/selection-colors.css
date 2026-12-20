@@ -1,0 +1,49 @@
+/* Semantic selection colors. Native controls retain their keyboard and form behavior. */
+:root [data-selection-tone=teal]{--selection-ink:light-dark(#00666b,#64e1d5);--selection-edge:light-dark(#16828a,#36bdb5)}
+:root [data-selection-tone=green]{--selection-ink:light-dark(#176b3a,#75df96);--selection-edge:light-dark(#38874b,#54b674)}
+:root [data-selection-tone=blue]{--selection-ink:light-dark(#1856a0,#8ebdff);--selection-edge:light-dark(#3279c4,#639fe7)}
+:root [data-selection-tone=amber]{--selection-ink:light-dark(#875000,#ffd077);--selection-edge:light-dark(#a76a13,#cf9b42)}
+:root [data-selection-tone=red]{--selection-ink:light-dark(#a52b39,#ff9ba8);--selection-edge:light-dark(#bf4350,#db7381)}
+:root [data-selection-tone=purple]{--selection-ink:light-dark(#6b3bb0,#c9a6ff);--selection-edge:light-dark(#8251bd,#a782df)}
+:root [data-selection-tone=gray]{--selection-ink:light-dark(#526272,#b5c1cd);--selection-edge:light-dark(#788594,#81909e)}
+:root select[data-selection-tone]:not(:disabled){border-color:var(--selection-edge);color:var(--selection-ink);background-color:color-mix(in srgb,var(--selection-edge) 7%,var(--surface))}
+:root option[data-selection-tone]{color:var(--selection-ink);background-color:var(--surface)}
+:root :is(button[aria-pressed=true],button[aria-selected=true]:not([role=tab]),[role=option][aria-selected=true],[role=radio][aria-checked=true],[role=switch][aria-checked=true])[data-selection-tone]:not(:disabled){
+ color:var(--selection-ink);border-color:var(--selection-edge);background-color:color-mix(in srgb,var(--selection-edge) 16%,var(--surface));font-weight:650
+}
+:root [role=tab][aria-selected=true][data-selection-tone]{color:var(--selection-ink);border-color:var(--selection-edge)}
+:root .compact-underline-tab[aria-selected=true][data-selection-tone]::after{background:var(--selection-edge)}
+:root .management-view-switcher button[aria-pressed=true][data-selection-tone] .management-view-face{color:var(--selection-ink);background:color-mix(in srgb,var(--selection-edge) 16%,var(--surface))}
+:root .free-renewal-segments label[data-selection-tone] span{
+ border-color:color-mix(in srgb,var(--selection-edge) 50%,var(--line));color:var(--selection-ink);
+ background:color-mix(in srgb,var(--selection-edge) 7%,var(--surface))
+}
+:root .free-renewal-segments input:checked+span{border-color:var(--selection-edge);color:var(--selection-ink);background:color-mix(in srgb,var(--selection-edge) 19%,var(--surface));box-shadow:inset 0 0 0 1px var(--selection-edge);font-weight:700}
+:root input:is([type=checkbox],[type=radio])[data-selection-tone]{accent-color:var(--selection-edge)}
+:root label[data-selection-tone]:has(input:checked){color:var(--selection-ink)}
+:root label[data-selection-tone]:has(input:disabled),:root select[data-selection-tone]:disabled,:root button[data-selection-tone]:disabled{color:var(--muted);border-color:var(--line)}
+@media(forced-colors:active){:root :is(select,button,input)[data-selection-tone]{forced-color-adjust:auto}}
+
+/* Semantic choices remain distinguishable before selection. Ordinary view and
+   navigation choices stay neutral until selected. */
+:root button[data-variant=toggle][data-selection-tone]:not([data-selection-tone=teal]):not(:disabled):not([aria-pressed=true]){
+ color:var(--selection-ink);border-color:color-mix(in srgb,var(--selection-edge) 55%,var(--line));
+ background-color:color-mix(in srgb,var(--selection-edge) 7%,var(--surface))
+}
+:root label[data-selection-tone=purple]:has(input:checked){color:var(--selection-ink)}
+/* Keep native checkboxes and radios compact even inside full-width form fields. */
+:root input:is([type=checkbox],[type=radio])[data-selection-tone]{
+ width:20px;height:20px;min-height:0;padding:0;flex:none;cursor:pointer
+}
+:root .vpn-form label:has(>input[type=checkbox]){
+ display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:44px
+}
+:root input:is([type=checkbox],[type=radio]):disabled{cursor:default}
+/* Allow the existing appearance fields to shrink within the dialog on phones. */
+.appearance-fields{grid-template-columns:minmax(0,1fr);min-width:0}
+.appearance-fields label{min-width:0}
+.appearance-fields select{min-width:0;max-width:60%}
+@media(max-width:480px){
+ .appearance-fields label:has(input[type=file]){flex-wrap:wrap}
+ .appearance-fields input[type=file]{width:100%;max-width:100%}
+}

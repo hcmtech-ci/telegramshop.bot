@@ -1,0 +1,38 @@
+.system-workspace .system-workspace{
+ display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));
+ gap:var(--hc-card-gap,8px);align-items:start;
+}
+.system-workspace .hc-card,.vpn-drawer-content .hc-card{
+ display:flex;flex-direction:column;gap:var(--hc-card-gap,8px);
+ padding:var(--hc-card-pad,12px);min-width:0;
+}
+.system-workspace .hc-card p,.vpn-drawer-content .hc-card p{margin:0}
+.system-workspace .compact-metric-grid{grid-column:1/-1;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr))}
+.system-workspace .hc-card > button,.vpn-drawer-content .hc-card > button{align-self:flex-start}
+.system-workspace a{color:var(--accent);overflow-wrap:anywhere}
+.system-workspace img{object-fit:cover;border-radius:50%}
+.system-workspace .hc-card-body{min-width:0}
+.compact-settings-grid{
+ grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+ align-items:start;gap:var(--hc-card-gap,10px);min-width:0;
+}
+.compact-settings-group{display:flex;flex-direction:column;min-width:0;gap:4px;padding:10px 12px}
+.compact-settings-group > .hc-card-header{font-size:17px;line-height:1.35;font-weight:650;margin:0}
+.compact-settings-rows{display:flex;flex-direction:column}
+.compact-settings-row{
+ display:flex;align-items:center;gap:10px;width:100%;min-width:0;
+ min-height:44px;padding:4px 4px;text-align:left;border:0;border-radius:0;
+ background:transparent;color:var(--text);
+}
+.compact-settings-row + .compact-settings-row{border-top:1px solid var(--line)}
+.compact-settings-row:hover{background:color-mix(in srgb,var(--page-accent,var(--accent)) 7%,transparent)}
+.compact-settings-icon{display:grid;place-items:center;color:var(--page-accent,var(--accent));flex:0 0 28px}
+.compact-settings-icon .ui-icon{width:18px;height:18px}
+.compact-settings-copy{display:grid;gap:2px;flex:1;min-width:0;overflow-wrap:anywhere}
+.compact-settings-copy strong{font-size:.95rem;font-weight:650}
+.compact-settings-copy .muted{font-size:.85rem;line-height:1.4}
+.compact-settings-chevron{color:var(--muted);font-size:1.35rem;line-height:1}
+@media(max-width:900px){.compact-settings-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:720px){
+ .system-workspace :where(button,a),.vpn-drawer-content :where(button,a){min-height:44px}
+}

@@ -80,6 +80,18 @@ def network_rates(previous, current, elapsed):
     }
 
 
+def network_counters(current, interface):
+    """Kernel counters since interface reset, with an explicit aggregation scope."""
+    if not current:
+        return None
+    rx = sum(value[0] for value in current.values())
+    tx = sum(value[1] for value in current.values())
+    if not (0 <= rx < 2**64 and 0 <= tx < 2**64):
+        return None
+    return {"rx_bytes": str(rx), "tx_bytes": str(tx),
+            "scope": "interface" if interface else "all-non-loopback"}
+
+
 def disk_bytes():
     disk = shutil.disk_usage("/")
     return {"used": disk.used, "total": disk.total}
@@ -141,10 +153,12 @@ def sample(stop, interface, panel_unit, xray_unit):
         # Timestamp counter collection, not completion of potentially slow service probes.
         reading = {
             "sampled_at": int(time.time()),
+            "cpu_cores": os.cpu_count(),
             "cpu_percent": cpu_percent(previous_cpu, current_cpu),
             "memory": read_value(memory_bytes),
             "disk": read_value(disk_bytes),
             "network": network_rates(previous_net, current_net, current_time - previous_time),
+            "network_totals": network_counters(current_net, interface),
             "uptime_seconds": read_value(uptime_seconds),
             "services": {"panel": unit_status(panel_unit), "xray": xray_status(xray_unit)},
         }
