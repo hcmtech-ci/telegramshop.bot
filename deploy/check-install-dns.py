@@ -21,8 +21,14 @@ def public_address(value, version):
 
 def vps_addresses():
     addresses = {4: set(), 6: set()}
-    for interface in json.loads(command("ip", "-j", "address", "show", "scope", "global")):
-        for item in interface.get("addr_info", []):
+    interfaces = json.loads(command("ip", "-j", "address", "show", "scope", "global"))
+    if not isinstance(interfaces, list):
+        raise ValueError("Unexpected network interface data from ip.")
+    for interface in interfaces:
+        entries = interface.get("addr_info") if isinstance(interface, dict) else None
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
             if not isinstance(item, dict):
                 continue
             family = item.get("family")

@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for authorized HCM update requests
+
+[Path]
+PathExists=/var/lib/hcm-update-queue/request.json
+PathExists=/var/lib/hcm-update-status/recovery.json
+Unit=hcm-update.service
+
+[Install]
+WantedBy=multi-user.target

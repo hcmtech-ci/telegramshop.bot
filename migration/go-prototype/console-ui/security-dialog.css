@@ -1,0 +1,37 @@
+/* Existing verification forms share a compact, full-width credential layout. */
+dialog.vpn-drawer.security-verification:has(form.vpn-form):not(.vpn-filter-sheet,.free-renewal-dialog){
+ position:fixed;inset:0;margin:auto;width:min(480px,calc(100vw - 24px));
+ max-width:calc(100vw - 24px);height:fit-content;max-height:calc(100dvh - 24px);
+ border-radius:14px;overflow:auto;padding:0;background:var(--surface);color:var(--text)
+}
+dialog.vpn-drawer.security-verification[open]:has(form.vpn-form){display:block;overflow:auto}
+dialog.security-verification>h2{display:flex;align-items:center;gap:10px;padding:14px 60px 14px 18px!important;margin:0;border-bottom:1px solid var(--line)}
+.security-verification>h2 .ui-icon{width:23px;height:23px;color:var(--accent)}
+.security-verification>.verification-close{
+ position:absolute;top:7px;right:8px;width:44px;height:44px;min-width:44px;
+ border:0;background:transparent;color:var(--muted);padding:8px;margin:0
+}
+.verification-close .ui-icon,.floating-password-toggle .ui-icon{width:20px;height:20px}
+dialog.vpn-drawer.security-verification:has(form.vpn-form):not(.vpn-filter-sheet,.free-renewal-dialog)>.vpn-drawer-content{padding:14px 18px 0;overflow:visible}
+dialog.vpn-drawer.security-verification .vpn-form{display:flex!important;flex-direction:column;align-items:stretch!important;gap:12px;min-width:0}
+dialog.vpn-drawer.security-verification .vpn-form>label{width:100%;max-width:100%;grid-column:1/-1}
+.security-verification .floating-password-toggle{width:38px;min-width:38px;min-height:38px;padding:5px;right:6px}
+.security-verification .floating-password-toggle .ui-icon{color:var(--muted)}
+.security-verification .floating-icon{color:var(--muted)!important}
+.security-verification label[data-floating-field]>input:focus{border-color:var(--focus);outline:2px solid var(--focus);outline-offset:1px}
+.security-verification label[data-floating-field]>input:autofill{
+ box-shadow:0 0 0 1000px var(--surface) inset;-webkit-text-fill-color:var(--text)
+}
+.security-verification .vpn-form-error:empty{display:none}
+.security-verification .vpn-form-error{margin:0}
+.security-verification .verification-footer{
+ display:flex;justify-content:flex-end;align-self:stretch;width:100%;gap:8px;border-top:1px solid var(--line);
+ padding:12px 0 max(12px,env(safe-area-inset-bottom));margin-top:2px
+}
+.security-verification .verification-footer button{min-height:44px;min-width:88px}
+/* Existing drawer close buttons already draw their own close mark. */
+dialog.vpn-drawer:has(form.vpn-form)>button:last-child>.ui-icon{display:none}
+@media(max-width:480px){
+ dialog.vpn-drawer.security-verification>.vpn-drawer-content{padding:12px 12px 0}
+ .security-verification .verification-footer button{flex:1;min-width:0}
+}

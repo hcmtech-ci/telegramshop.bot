@@ -1,0 +1,25 @@
+[Unit]
+Description=HCM Go application
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hcm-go
+Group=hcm-go
+EnvironmentFile=/etc/hcm-go/service.env
+ExecStart=/usr/local/libexec/hcm-go-launch
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=25
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/hcm-go
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,39 @@
+/* Shared Admin sizing. Only navigable record titles may be shortened. */
+main,main :is(.system-workspace,.shop-body,.ops-body,.vpn-workspace,.hc-card-grid,.hc-card,.compact-settings-grid,.compact-settings-group,.compact-settings-copy,.hc-card-body,.hc-card-header,.actions,.filters),
+dialog,dialog :is(.vpn-drawer-content,.vpn-form,.key-body,.free-renewal-content,.hc-card,.hc-card-body,.hc-card-header){
+ min-width:0;
+}
+main,dialog{overflow-wrap:anywhere}
+main :is(h1,h2,h3,p,dd,td,th),dialog :is(h2,h3,p,dd,td,th){overflow-wrap:anywhere}
+dialog[open]{box-sizing:border-box;min-width:0;max-width:calc(100vw - 12px);max-height:calc(100dvh - 12px)}
+dialog :is(input,textarea,select,fieldset),main :is(input,textarea,select,fieldset){min-width:0;max-width:100%;box-sizing:border-box}
+dialog textarea,main textarea{white-space:pre-wrap;overflow-wrap:break-word;line-height:1.75;letter-spacing:normal}
+dialog :is(input,textarea),main :is(input,textarea){text-overflow:clip}
+dialog :is(label,legend),main :is(label,legend){overflow-wrap:anywhere}
+dialog :is(.vpn-drawer-content,.key-body,.free-renewal-content){overscroll-behavior:contain}
+dialog.vpn-drawer>h2{overflow-wrap:anywhere;min-width:0}
+dialog.vpn-drawer>h2:only-of-type{scroll-margin-block:8px}
+/* Full values remain in the button and in the record details it opens. */
+.compact-record .compact-record-title,.shop-card-title,.panel-client-name,.spectrum-client-name-text{
+ min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.compact-record .hc-card-header{min-width:0}
+.compact-record button.compact-record-title{display:block;text-align:left}
+.compact-settings-copy strong,.admin-account-meta,.wallet-detail-tile,.ops-detail-fact{overflow-wrap:anywhere}
+.vpn-table-wrap,.admin-audit-wrap,.panel-client-table-wrap{max-width:100%}
+.vpn-table td,.vpn-table th,.admin-audit-table td,.admin-audit-table th{overflow-wrap:anywhere}
+dialog :is(.template-preview-text,.support-message-body,.key-credential,.shop-detail-fields){overflow-wrap:anywhere}
+dialog :is(.template-preview-text,.support-message-body){white-space:pre-wrap}
+/* Shared action rows keep room for the final field and remain reachable. */
+dialog :is(.admin-form-actions,.template-footer,.wallet-detail-footer,.support-conversation-footer,.ops-detail-footer){
+ min-width:0;flex-wrap:wrap;
+}
+dialog :is(.admin-form-actions,.template-footer,.wallet-detail-footer,.support-conversation-footer,.ops-detail-footer) button{min-width:0;min-height:44px}
+@media(max-width:639px){
+ dialog :is(.wallet-detail-footer,.support-conversation-footer,.ops-detail-footer) button{flex:1 1 auto}
+ .hc-card-header:has(.compact-record-title){gap:5px}
+ .compact-record .hc-status{max-width:40%;flex-shrink:0}
+ .compact-settings-row{min-width:0}
+ .compact-settings-copy{flex:1;min-width:0}
+ .admin-account-name{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+}

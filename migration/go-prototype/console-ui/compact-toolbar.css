@@ -1,0 +1,104 @@
+/* Global compact header and shared management toolbars. */
+header{
+ min-height:50px;height:50px;gap:8px;padding:0 12px;
+ align-items:center;flex-wrap:nowrap;border-bottom:1px solid var(--line);
+}
+header #menu,header #notice{
+ display:inline-flex;align-items:center;justify-content:center;
+ min-width:36px;width:36px;min-height:36px;height:36px;
+ padding:0;border:0;background:transparent;color:var(--text);
+}
+header .ui-icon{width:18px;height:18px}
+header #menu:focus-visible,header #notice:focus-visible,header #profile summary:focus-visible{outline:3px solid var(--focus);outline-offset:1px}
+.app-brand{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}
+#brand-mark{display:inline-flex;color:var(--accent);flex:none}
+#brand-mark .ui-icon{width:23px;height:23px}
+.app-brand strong{font-size:1rem;line-height:1.2}
+header .crumb{display:flex;align-items:center;gap:10px;flex:1;min-width:0;font-size:.9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+header .crumb:not(:empty)::before{content:'\203a';font-size:1.25rem;color:var(--muted)}
+header #notice{margin-left:auto}
+header #notice svg{width:18px;height:18px}
+header .header-stop{
+ display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);
+ border-radius:20px;padding:4px 9px;color:var(--muted);font-size:.82rem;
+ line-height:1.3;white-space:nowrap;flex:none;
+}
+header .stop-dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none}
+header .header-stop[data-state=active] .stop-dot{background:var(--state-error,#b91c1c)}
+header .header-stop[data-state=inactive] .stop-dot{background:var(--state-success,#166534)}
+header .header-stop[data-state=active]{color:var(--state-error,#b91c1c)}
+header #profile{margin-left:0;flex:none}
+header #profile summary{
+ display:flex;align-items:center;justify-content:center;list-style:none;
+ width:36px;min-height:36px;height:36px;padding:0;border:0;cursor:pointer;
+}
+header #profile summary::-webkit-details-marker{display:none}
+.profile-avatar{
+ display:grid;place-items:center;width:30px;height:30px;border-radius:50%;
+ background:color-mix(in srgb,var(--c-customers,#6366f1) 20%,var(--surface));
+ color:var(--text);font-size:.9rem;font-weight:700;border:1px solid var(--line)
+}
+header .profile-menu{top:calc(100% + 5px);right:0}
+.shell{min-height:calc(100vh - 50px)}
+nav{top:50px;max-height:calc(100vh - 50px)}
+.management-page-toolbar{align-items:center;gap:8px}
+.management-page-toolbar h1{line-height:1.25}
+.management-title-actions{align-items:center;gap:4px;flex-wrap:nowrap}
+.management-title-actions .management-search-control{order:2}
+.management-title-actions button[aria-label=Refresh]{order:1}
+.management-title-actions .management-header-filter{order:3}
+.management-title-actions .management-labeled[data-variant=primary]{order:4}
+.management-title-actions .ui-icon,.management-view-switcher .ui-icon{width:17px;height:17px}
+.management-title-actions .management-labeled[data-variant=primary]{
+ width:36px;min-width:36px;height:36px;padding:4px;min-height:36px;border-radius:8px;justify-content:center
+}
+.management-title-actions .management-labeled[data-variant=primary] .button-label{display:none}
+/* All search controls use the same expandable panel at every width. */
+.management-search-control{position:static}
+.management-search-control>button{display:inline-flex}
+.management-search-form{
+ display:none;position:absolute;right:0;top:calc(100% + 6px);z-index:8;
+ width:min(340px,100%);padding:6px;border:1px solid var(--line);
+ border-radius:10px;background:var(--surface);box-shadow:0 4px 14px #0002;
+}
+.management-search-control.search-open .management-search-form{display:flex}
+.management-search-form input{flex:1;width:0;min-height:36px}
+.management-search-control .search-has-value{
+ background:color-mix(in srgb,var(--page-accent,var(--accent)) 15%,var(--surface))
+}
+.management-search-form:has(input:placeholder-shown) button[aria-label="Clear search"]{display:inline-flex}
+.management-action-bar:has(.management-view-switcher){gap:8px;align-items:center}
+.management-action-bar .vpn-status{line-height:1.3}
+@media(max-width:720px){
+ header{padding:0 6px;gap:3px}
+ header #menu,header #notice,header #profile summary{min-width:44px;width:44px;min-height:44px;height:44px}
+ header .app-brand{gap:4px}
+ header .app-brand strong{font-size:.95rem}
+ header #brand-mark .ui-icon{width:20px;height:20px}
+ header .header-stop{position:relative;padding:0;width:36px;height:44px;justify-content:center;border:0}
+ header .stop-dot{position:absolute;top:9px;right:3px;width:6px;height:6px}
+ header .stop-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ header #notice{margin-left:auto}
+ header .crumb{display:none}
+ .management-title-actions .management-labeled[data-variant=primary]{
+  width:44px;min-width:44px;min-height:44px;padding:4px
+ }
+ .management-title-actions button[data-variant=icon]{width:44px;min-width:44px;min-height:44px}
+ .management-title-actions .management-labeled[data-variant=primary] .button-label{display:none}
+ .management-search-form input{min-height:44px}
+}
+@media(prefers-reduced-motion:reduce){header *, .management-page-toolbar *{transition:none!important}}
+
+/* Legacy dashboard styles used generated status text. The shared header
+   supplies its own accessible status label and must not duplicate it. */
+header #stop-status::after,header #stop-status[data-state]::after,header #notice::after{content:none}
+header #notice svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+nav a,nav .label{min-width:0}
+nav .label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.page-head .toolbar-action{min-width:36px;min-height:36px;padding:4px;border-radius:8px}
+@media(max-width:720px){
+ .page-head .toolbar-action{min-width:44px;min-height:44px;padding:4px}
+}
+
+header button.header-stop{min-height:36px;min-width:0;background:transparent;font-weight:500}
+@media(max-width:720px){header button.header-stop{width:44px;min-width:44px;min-height:44px}}

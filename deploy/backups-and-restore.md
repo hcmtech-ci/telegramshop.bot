@@ -34,3 +34,5 @@ Keep `delivery-state.sqlite3` in the private backup directory across ordinary re
 4. Re-enable the backup scheduler if paused, restart both services, and sign in again with the **local recovery Owner login**. This login is preserved, other archived Admin accounts are restored, and sessions are revoked. If the local Owner username or Telegram ID matches an archived Admin, staging fails. Use a distinct recovery Owner username and Telegram ID on a clean destination, then stage the archive again.
 
 Archive schema must match the destination. If the active installation is damaged or has a different schema, use a clean destination initialized with the matching application schema before moving restored data into production. Keep the recovery keys out of Telegram and out of uploaded file names or captions.
+
+See the [account security guide](account-security.md#emergency-owner-recovery-over-ssh) for Owner 2FA recovery. Restore preserves the recovery Owner’s local factor and codes, revokes all sessions, and clears archived Admin recovery codes.

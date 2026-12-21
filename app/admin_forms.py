@@ -10,6 +10,11 @@ from aiohttp import web
 from app.services.admin_auth import session_account
 
 
+def require_owner(account):
+    if account["role"] != "owner":
+        raise web.HTTPForbidden()
+
+
 def csrf_token(request):
     return hmac.digest(request["token"].encode("ascii"), b"shop-settings-write-v1", "sha256").hex()
 

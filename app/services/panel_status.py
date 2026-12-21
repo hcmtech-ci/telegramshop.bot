@@ -161,18 +161,70 @@ def safe_label(value, password):
     return value.replace(password, "[redacted]") if password else value
 
 
-def describe_inbounds(inbounds, online, password):
+def inbound_node(row):
+    guid = row.get("originNodeGuid")
+    if isinstance(guid, str) and guid:
+        return guid
+    node = row.get("nodeId")
+    return f"node:{node}" if type(node) is int else None
+
+
+def online_counts(inbounds, rosters, online, by_node, activity):
+    # One online identity can belong to several inbounds. Keep all plausible
+    # rows as candidates, even when a row lacks enough evidence to show a count.
+    pending = []
+    memberships = Counter()
+    unknown_rosters = Counter()
+    for row, roster in zip(inbounds, rosters):
+        node = inbound_node(row)
+        scoped = node is not None and by_node is not None and node in by_node
+        identities = by_node[node] if scoped else online
+        tags = activity.get(node) if activity is not None else None
+        tag = row.get("tag")
+        has_tag = isinstance(tag, str) and bool(tag)
+        confirmed_idle = tags is not None and (
+            not tags or (has_tag and "\0" not in tags and tag not in tags)
+        )
+        scope = node if scoped else None
+        countable = (scoped or by_node is None) and (
+            tags is None or (has_tag and tag in tags)
+        )
+        if confirmed_idle or (identities is not None and not identities):
+            pending.append((scope, set(), True))
+        elif roster is None or identities is None:
+            pending.append((scope, None, False))
+            unknown_rosters[scope] += 1
+        else:
+            matches = identities.intersection(client["email"] for client in roster.values())
+            pending.append((scope, matches, countable))
+            memberships.update((scope, email) for email in matches)
+
+    totals = Counter()
+    for (_, email), count in memberships.items():
+        totals[email] += count
+    unknown_total = sum(unknown_rosters.values())
+    counts = []
+    for scope, matches, countable in pending:
+        if matches is None or (matches and not countable):
+            counts.append(None)
+        elif not matches:
+            counts.append(0)
+        else:
+            unknown = unknown_total if scope is None else unknown_rosters[scope] + unknown_rosters[None]
+            ambiguous = any(
+                (totals[email] if scope is None else memberships[scope, email] + memberships[None, email]) != 1
+                for email in matches
+            )
+            counts.append(None if unknown or ambiguous else len(matches))
+    return counts
+
+
+def describe_inbounds(inbounds, online, password, by_node=None, activity=None):
     rosters = [client_roster(row) for row in inbounds]
-    unknown_roster = any(roster is None for roster in rosters)
-    memberships = Counter(email for roster in rosters if roster is not None for email in roster)
     now_ms = int(time() * 1000)
     overview = []
-    for row, roster in zip(inbounds, rosters):
-        current = None
-        if online is not None and roster is not None:
-            matches = online.intersection(roster)
-            if not matches or (not unknown_roster and all(memberships[email] == 1 for email in matches)):
-                current = len(matches)
+    counts = online_counts(inbounds, rosters, online, by_node, activity)
+    for row, roster, current in zip(inbounds, rosters, counts):
         overview.append({
             "id": row.get("id") if type(row.get("id")) is int else None,
             "name": safe_label(row.get("remark"), password),
@@ -184,23 +236,31 @@ def describe_inbounds(inbounds, online, password):
 
 
 async def live_overview(row, semaphore):
+    async def read_online(request):
+        try:
+            return await asyncio.wait_for(request(), timeout=3)
+        except (XUIError, asyncio.TimeoutError):
+            return None
+
     async def fetch():
         async with semaphore:
             cipher = credential_cipher()
             password = decrypt_password(cipher, row)
             async with panel_client(row["base_url"], row["username"], password) as api:
                 inbounds = await read_inbounds(api)
-                try:
-                    online = await asyncio.wait_for(api.online_clients(), timeout=3)
-                except (XUIError, asyncio.TimeoutError):
-                    online = None
-                return "Connected", describe_inbounds(inbounds, online, password)
+                online, by_node, activity = await asyncio.gather(
+                    read_online(api.online_clients),
+                    read_online(api.online_clients_by_node),
+                    read_online(api.active_inbound_tags_by_node),
+                )
+                total = len(online) if online is not None else None
+                return "Connected", describe_inbounds(inbounds, online, password, by_node, activity), total
 
     try:
         return await asyncio.wait_for(fetch(), timeout=15)
     except PanelInputError as error:
-        return str(error), None
+        return str(error), None, None
     except asyncio.TimeoutError:
-        return "Connection check timed out", None
+        return "Connection check timed out", None, None
     except (XUIError, OSError):
-        return "Connection check failed", None
+        return "Connection check failed", None, None

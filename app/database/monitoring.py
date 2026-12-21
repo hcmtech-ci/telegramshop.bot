@@ -11,6 +11,8 @@ CPU_DEFAULT = 90
 MEMORY_DEFAULT = 90
 DISK_DEFAULT = 90
 COOLDOWN_DEFAULT = 30
+POLL_INTERVAL_DEFAULT = 20
+FAILURE_THRESHOLD_DEFAULT = 3
 
 
 class MonitoringConflict(ValueError):
@@ -40,6 +42,11 @@ def migrate_monitoring(db):
         );
         COMMIT;
     """)
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(panel_monitoring)")}
+    if "poll_interval_sec" not in columns:
+        db.execute("ALTER TABLE panel_monitoring ADD COLUMN poll_interval_sec INTEGER NOT NULL DEFAULT 20 CHECK(poll_interval_sec BETWEEN 15 AND 25)")
+    if "failure_threshold" not in columns:
+        db.execute("ALTER TABLE panel_monitoring ADD COLUMN failure_threshold INTEGER NOT NULL DEFAULT 3 CHECK(failure_threshold BETWEEN 1 AND 10)")
 
 
 def monitoring_rows():
@@ -63,14 +70,18 @@ def save(panel_id, version, endpoint, token_enc, token_hash, thresholds):
             db.execute("""
                 INSERT INTO panel_monitoring (
                     panel_id, endpoint, token_enc, token_hash, alerts_enabled,
-                    cpu_limit, memory_limit, disk_limit, cooldown_minutes, version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    cpu_limit, memory_limit, disk_limit, cooldown_minutes, version,
+                    poll_interval_sec, failure_threshold
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(panel_id) DO UPDATE SET endpoint = excluded.endpoint,
                     token_enc = excluded.token_enc, token_hash = excluded.token_hash,
                     alerts_enabled = excluded.alerts_enabled, cpu_limit = excluded.cpu_limit,
                     memory_limit = excluded.memory_limit, disk_limit = excluded.disk_limit,
-                    cooldown_minutes = excluded.cooldown_minutes, version = excluded.version
-            """, (panel_id, endpoint, token_enc, token_hash, *thresholds, randbits(63) or 1))
+                    cooldown_minutes = excluded.cooldown_minutes,
+                    poll_interval_sec = excluded.poll_interval_sec, version = excluded.version,
+                    failure_threshold = excluded.failure_threshold
+            """, (panel_id, endpoint, token_enc, token_hash, *thresholds[:5],
+                  randbits(63) or 1, *thresholds[5:]))
     except sqlite3.IntegrityError as error:
         raise MonitoringConflict("Use a unique monitoring token for each panel.") from error
 

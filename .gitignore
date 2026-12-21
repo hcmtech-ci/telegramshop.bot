@@ -1,6 +1,8 @@
 .env
 .env.*
 !.env.example
+!.env.compose.example
+!.env.compose-owner.example
 .venv/
 venv/
 env/
@@ -26,3 +28,11 @@ backups/
 *backup*.zip
 *.backup.enc
 .encrypted-*
+
+!migration/go-prototype/.env.hcm.example
+
+# Signing secrets must never enter source control.
+*.pem
+*.key
+*.dpapi
+!deploy/publication/release-public.pem

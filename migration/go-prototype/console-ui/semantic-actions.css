@@ -1,0 +1,32 @@
+/* Action colors are separate from page accents, chart series and financial values. */
+:root [data-action-tone=teal],:root [data-status-tone=teal]{--action-ink:light-dark(#006268,#72e2d9);--action-edge:light-dark(#16828a,#36bdb5);--action-solid:#006268}
+:root [data-action-tone=green],:root [data-status-tone=green]{--action-ink:light-dark(#176b3a,#75df96);--action-edge:light-dark(#38874b,#54b674);--action-solid:#176b3a}
+:root [data-action-tone=blue],:root [data-status-tone=blue]{--action-ink:light-dark(#1856a0,#8ebdff);--action-edge:light-dark(#3279c4,#639fe7);--action-solid:#1856a0}
+:root [data-action-tone=amber],:root [data-status-tone=amber]{--action-ink:light-dark(#875000,#ffd077);--action-edge:light-dark(#a76a13,#cf9b42);--action-solid:#875000}
+:root [data-action-tone=red],:root [data-status-tone=red]{--action-ink:light-dark(#a52b39,#ff9ba8);--action-edge:light-dark(#bf4350,#db7381);--action-solid:#a52b39}
+:root [data-action-tone=purple],:root [data-status-tone=purple]{--action-ink:light-dark(#6b3bb0,#c9a6ff);--action-edge:light-dark(#8251bd,#a782df);--action-solid:#6b3bb0}
+:root [data-action-tone=gray],:root [data-status-tone=gray]{--action-ink:light-dark(#526272,#b5c1cd);--action-edge:light-dark(#788594,#81909e);--action-solid:#526272}
+:root :is(button,a[role=button],input[type=submit],input[type=button])[data-action-tone]:not(:disabled):not([data-variant=primary]):not([data-variant=danger]):not([data-variant=icon]):not([data-variant=ghost]){
+ color:var(--action-ink);border-color:color-mix(in srgb,var(--action-edge) 52%,var(--line));
+ background-color:color-mix(in srgb,var(--action-edge) 7%,var(--surface))
+}
+:root :is(button,a[role=button],input[type=submit],input[type=button])[data-action-tone]:is([data-variant=primary],[data-variant=danger]):not(:disabled){
+ color:#fff;background-color:var(--action-solid);border-color:var(--action-solid)
+}
+:root :is(button,a[role=button])[data-action-tone]:is([data-variant=icon],[data-variant=ghost]):not(:disabled){
+ color:var(--action-ink)
+}
+:root :is(button,a[role=button],input[type=submit],input[type=button])[data-action-tone]:not(:disabled):hover{
+ border-color:var(--action-edge);filter:none
+}
+:root :is(button,a[role=button],input[type=submit],input[type=button])[data-action-tone]:not(:disabled):not([data-variant=primary]):not([data-variant=danger]):hover{
+ background-color:color-mix(in srgb,var(--action-edge) 15%,var(--surface))
+}
+:root :is(button,a[role=button])[data-action-tone]:focus-visible{outline:2px solid var(--action-edge);outline-offset:2px}
+:root :is(button,a[role=button])[data-action-tone]:not(:disabled) :is(.ui-icon,.button-icon){color:inherit}
+:root .profile-menu a[data-action-tone]{color:var(--action-ink)}
+:root .hc-status[data-status-tone]{color:var(--action-ink);border-color:color-mix(in srgb,var(--action-edge) 35%,var(--line));background:color-mix(in srgb,var(--action-edge) 8%,var(--surface))}
+:root :is(button,a[role=button])[data-action-tone]:disabled{color:var(--muted);border-color:var(--line);background:var(--surface)}
+@media(forced-colors:active){
+ :root :is(button,a[role=button],input[type=submit],input[type=button])[data-action-tone]{forced-color-adjust:auto}
+}

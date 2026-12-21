@@ -1,0 +1,29 @@
+.shell{grid-template-columns:220px minmax(0,1fr)}
+nav{padding:8px;overflow:auto;max-height:calc(100vh - 60px);position:sticky;top:0}
+nav details>summary{min-height:44px;cursor:pointer;padding:10px;color:var(--muted);font-weight:600}
+nav a{gap:10px;white-space:nowrap}nav .icon{width:24px;text-align:center;flex:none}
+nav a[aria-current=page]{background:var(--bg);border-left:3px solid var(--accent)}
+body.compact .shell{grid-template-columns:64px minmax(0,1fr)}
+body.compact nav .label,body.compact nav summary{display:none}
+body.compact nav details{display:block}body.compact nav details>*{display:block}
+body.compact nav a{justify-content:center;padding:8px}
+header{position:sticky;top:0;z-index:3}#menu{display:block}header label{margin-left:0}
+.crumb{flex:1;min-width:0;color:var(--muted);overflow-wrap:anywhere}
+header details{position:relative}header summary{cursor:pointer;min-height:44px;padding:10px}
+header details[open]{background:var(--surface);border:1px solid var(--line);border-radius:8px}
+[hidden]{display:none!important}.drawer{position:fixed;inset:0 0 0 auto;margin:0;height:100dvh;max-height:100dvh;width:min(420px,95vw);max-width:none;border-radius:12px 0 0 12px}
+.page-head,.actions,.filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.page-head{justify-content:space-between}.filters{padding:10px;border:1px solid var(--line);border-radius:8px}
+@media(max-width:720px){
+ .shell,body.compact .shell{display:block}
+ nav,body.compact nav{display:block;position:fixed;z-index:5;top:0;bottom:0;left:0;width:min(280px,85vw);max-height:none;transform:translateX(-100%);visibility:hidden;transition:transform .18s ease,visibility .18s}
+ nav.open,body.compact nav.open{transform:translateX(0);visibility:visible}
+ body.compact nav .label,body.compact nav summary{display:initial}
+ body.compact nav a{justify-content:flex-start}
+ #shade.open{display:block;position:fixed;inset:0;z-index:4;background:#0008;border:0;border-radius:0;width:100%}
+ header{gap:6px}header strong{font-size:14px}header .crumb{display:none}
+}
+#shade{display:none}
+body.compact nav details>summary{display:none}
+body.compact nav details{border-top:1px solid var(--line)}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;scroll-behavior:auto!important}}

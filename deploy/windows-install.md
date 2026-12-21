@@ -1,0 +1,11 @@
+# Windows installation and recovery
+
+Native Windows service execution requires Owner acceptance. Cross-builds alone do not establish Windows compatibility. Use an elevated PowerShell session and OpenSSL 3. Obtain the publisher's public-key SHA-256 fingerprint independently.
+
+Extract the Windows package into a new protected directory. Before executing any downloaded script, compare `Get-FileHash .\\release-public.pem -Algorithm SHA256` with the independently obtained fingerprint. Verify `openssl pkeyutl -verify -pubin -inkey release-public.pem -rawin -in manifest.json -sigfile manifest.sig` and compare every file hash against the signed manifest. Stop on any mismatch. Then run `powershell -File .\\install-windows.ps1 -Package (Get-Location).Path -TrustedKeySha256 FINGERPRINT`.
+
+The installer refuses existing installations, creates a stopped manual HCMManager service, and protects the data directory. Configure ProgramData\\HCMManager\\service.env with the approved HTTPS origin, database paths and generated secrets using a protected local editor. Grant the HCMManager service identity read access to that file only, and retain administrator/SYSTEM control. Initialize a new database using the installed binary's `init-databases --data-dir` command and secure password prompt. Do not overwrite existing databases. Start with `Start-Service HCMManager` only after reviewing configuration and verify the loopback health endpoint.
+
+Updates and rollback require an operator-controlled maintenance window. Stop only HCMManager, take and verify an encrypted coordinated backup of both SQLite databases and the protected configuration, retain the previous binary and recovery keys, and check schema compatibility before changing the service binary path to a separately verified version. Restart and verify health. If schemas differ, follow the coordinated offline restore procedure. Never restore one database alone. Native update and rollback automation is not validated on Windows.
+
+For uninstall, stop only HCMManager, remove that service with `sc.exe delete HCMManager`, and retain the protected data and backups. Remove application binaries only after confirming the exact installation path. Data deletion needs separate Owner approval.

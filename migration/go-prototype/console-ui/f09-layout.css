@@ -1,0 +1,45 @@
+
+/* Shared responsive composition. The sidebar and page navigation remain unchanged. */
+:root[data-density=compact]{--layout-gap:10px;--layout-pad:10px}
+:root[data-density=comfortable]{--layout-gap:16px;--layout-pad:15px}
+:root[data-density=spacious]{--layout-gap:22px;--layout-pad:20px}
+.compact-timeline-section{min-width:0}
+.compact-timeline-section h3{font-size:1rem;margin:0 0 8px}
+.compact-timeline{list-style:none;margin:0;padding:0 0 0 10px}
+.compact-timeline-item{position:relative;border-left:1px solid var(--line);padding:0 0 14px 17px;display:grid;gap:3px;min-width:0}
+.compact-timeline-item::before{content:"";position:absolute;left:-5px;top:6px;width:9px;height:9px;border-radius:50%;background:var(--page-accent,var(--accent))}
+.compact-timeline-item:last-child{border-color:transparent;padding-bottom:0}
+.compact-timeline-item p{margin:0;font-size:.9rem}
+.system-workspace{container-type:inline-size}
+.compact-settings-grid{grid-template-columns:minmax(0,1fr);gap:var(--layout-gap,12px)}
+@container (min-width:600px){
+ .compact-settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(min-width:721px){
+ main{container-type:inline-size}
+ .management-page-toolbar{gap:var(--layout-gap,12px);margin-bottom:var(--layout-gap,12px)}
+ .management-title-actions{align-items:center}
+ .hc-card-grid:not(.ops-list),.observed-grid{gap:var(--layout-gap,12px)}
+ .shop-grid:not(.vpn-list),.ops-grid:not(.ops-list),.observed-grid{grid-template-columns:repeat(auto-fill,minmax(min(290px,100%),1fr))}
+ .compact-settings-group{padding:var(--layout-pad,12px);gap:6px}
+ .drawer,.vpn-drawer{inset:0 0 0 auto;margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(480px,94vw);border-radius:12px 0 0 12px;overflow:auto}
+ .status-bar-desktop .status-summary-rows{padding:5px 8px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+ .dashboard-business-grid{gap:var(--layout-gap,16px)}
+}
+@container (min-width:950px){
+ .dashboard-business-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(min-width:1400px){
+ main{width:100%}
+ .compact-settings-grid{max-width:1180px}
+}
+
+@media(max-width:720px){
+ .drawer.vpn-filter-sheet{position:fixed;inset:auto 0 0;margin:0;width:100%;height:auto;max-height:85dvh;border-radius:16px 16px 0 0;padding-bottom:max(16px,env(safe-area-inset-bottom))}
+}
+/* Desktop forms and records keep readable line lengths. */
+@media(min-width:721px){
+ .system-workspace .compact-settings-row{padding-inline:6px}
+ .ops-drawer .compact-timeline-section{padding-block:8px}
+ .observed-grid>.compact-record{align-self:start}
+}

@@ -1,0 +1,38 @@
+name: Publish verified HCM container
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Signed release tag
+        required: true
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    environment: release-owner-approval
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify signed assets and pinned runtime
+        env:
+          VERSION: ${{ inputs.version }}
+          PIN: ${{ vars.HCM_RELEASE_KEY_SHA256 }}
+          RUNTIME: ${{ vars.HCM_RUNTIME_IMAGE }}
+        run: |
+          [[ "$RUNTIME" =~ @sha256:[a-f0-9]{64}$ ]]
+          test "$(sha256sum release-public.pem | cut -d" " -f1)" = "$PIN"
+          python3 verify-assets.py "release-assets/$VERSION" --version "$VERSION" --pin "$PIN"
+      - name: Publish multi-architecture image
+        env:
+          VERSION: ${{ inputs.version }}
+          RUNTIME: ${{ vars.HCM_RUNTIME_IMAGE }}
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          mkdir -p "release-assets/$VERSION/data"
+          cp container/Dockerfile "release-assets/$VERSION/Dockerfile"
+          IMAGE="ghcr.io/${REPOSITORY,,}"
+          docker buildx build --platform linux/amd64,linux/arm64 --build-arg "RUNTIME_IMAGE=$RUNTIME" --tag "$IMAGE:$VERSION" --push "release-assets/$VERSION"

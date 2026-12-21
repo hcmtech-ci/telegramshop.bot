@@ -1,0 +1,89 @@
+name: telegramshop
+
+x-image: &image ${COMPOSE_PROJECT_NAME:-telegramshop}-app:local
+x-app: &app
+  image: *image
+  pull_policy: never
+  user: "10001:10001"
+  volumes:
+    - shop-data:/var/lib/telegramshop
+  env_file:
+    - path: .env.compose
+      format: raw
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+x-data-paths: &data-paths
+  DB_PATH: /var/lib/telegramshop/database/shop.sqlite3
+  ADMIN_DB_PATH: /var/lib/telegramshop/database/admin.sqlite3
+  BACKUP_DIR: /var/lib/telegramshop/backups
+
+services:
+  volume-init:
+    image: *image
+    pull_policy: never
+    user: "0:0"
+    network_mode: none
+    volumes:
+      - shop-data:/var/lib/telegramshop
+    command:
+      - install
+      - -d
+      - -m
+      - "0700"
+      - -o
+      - "10001"
+      - -g
+      - "10001"
+      - /var/lib/telegramshop/database
+      - /var/lib/telegramshop/backups
+
+  init:
+    <<: *app
+    build: .
+    network_mode: none
+    env_file:
+      - path: .env.compose
+        format: raw
+      - path: .env.compose-owner
+        required: false
+        format: raw
+    environment: *data-paths
+    command: ["python", "-m", "scripts.compose_init"]
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
+
+  admin:
+    <<: *app
+    environment:
+      <<: *data-paths
+      ADMIN_WEB_BIND_HOST: "0.0.0.0"
+    command: ["python", "-m", "app.admin_web"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    stop_grace_period: 5m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/login', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+  bot:
+    <<: *app
+    environment: *data-paths
+    command: ["python", "run.py"]
+    restart: unless-stopped
+    stop_grace_period: 1m
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
+volumes:
+  shop-data:
