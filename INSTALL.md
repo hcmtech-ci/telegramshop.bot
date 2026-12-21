@@ -48,3 +48,19 @@ Run --diagnose again. Verify Admin /console/ and Mini App /mini/ from a separate
 ## Legacy Python installer
 
 Only for the separate Python baseline, use [deploy/install.md](deploy/install.md) and install-python.sh. Do not run it alongside HCM Go using the same bot token.
+
+## SSL certificate management / ACME recovery
+
+For a previously initialized HCM installation using the dedicated managed Caddy service, run:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/hcmtech-ci/telegramshop.bot/main/install.sh) --ssl
+```
+
+Modes: automatic Caddy ACME, Cloudflare DNS-01 via Certbot, import an existing publicly trusted certificate and private key, renew DNS-01, check status. This is a separate recovery path, not a new signed application release. It requires the original signed HCM setup archive and its unmodified dedicated HTTPS unit, and refuses unknown custom Caddy configurations. If installation stopped before creating these files, diagnose first.
+
+For Cloudflare DNS-01, create a restricted API token with Zone DNS Edit access only for the relevant zone(s); enter it locally at the hidden prompt, never in chat, shell arguments or source control. Provide a contact email. The helper offers to install distribution Certbot and its Cloudflare DNS plugin. It uses a dedicated root-only ACME directory and schedules renewal via hcm-ssl-renew.timer. It verifies both hostnames and the certificate/key pair before replacing HCM's Caddyfile. On unsuccessful local HTTPS tests it restores the previous configuration. Imported certificates require manual renewal. Switching away from DNS-01 disables the dedicated timer, but retains existing certificate files and credentials for recovery; explicitly remove old credentials with a reviewed procedure if no longer needed.
+
+DNS-01 does not require inbound ports for certificate authorization; public Website/Mini App access still requires a working public HTTPS path. Do not publish the loopback port. After successful local SSL tests, check both URLs from a separate network. On a recovered installation, enable HCM's service units only after approval and ensure Telegram has no other active poller. Before uninstalling HCM with DNS-01 enabled, disable hcm-ssl-renew.timer separately. Do not disable other Certbot timers or change unrelated services.
+
+Official references: [Certbot Cloudflare plugin](https://certbot-dns-cloudflare.readthedocs.io/en/stable/), [Caddy TLS directive](https://caddyserver.com/docs/caddyfile/directives/tls).
