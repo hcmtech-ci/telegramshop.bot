@@ -10,6 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch, Mock
 
+if os.name != "posix":
+    raise unittest.SkipTest("HCM SSL service integration requires a POSIX host")
+
 ROOT=pathlib.Path(__file__).resolve().parent
 HELPER=ROOT/"hcm-ssl.py"
 if not HELPER.exists(): HELPER=ROOT.parent/"hcm-ssl.py"
@@ -53,6 +56,26 @@ class Tests(unittest.TestCase):
             with self.assertRaises(m.Error):m.activate(NAMES,"dns",self.pair)
         self.assertEqual(m.current(NAMES),("auto",None))
         self.assertFalse((self.ssl/"mode.json").exists())
+    def test_revocation_refuses_active_dns(self):
+        with patch.object(m, "current", return_value=("dns", self.pair)), patch.object(m, "run") as run:
+            with self.assertRaisesRegex(m.Error, "replacement"):
+                m.revoke_inactive_dns(NAMES)
+            run.assert_not_called()
+
+    def test_revocation_checks_replacement_and_confirms(self):
+        cert = self.ssl / "retired.pem"
+        cert.touch()
+        with patch.object(m, "current", return_value=("auto", None)), \
+             patch.object(m, "lineage", return_value=(cert, None)), \
+             patch.object(m, "require_backend"), patch.object(m, "local_https"), \
+             patch.object(m, "disable_timer") as disable, patch.object(m, "run") as run, \
+             patch.object(m, "prompt", side_effect=[False, True]):
+            m.revoke_inactive_dns(NAMES)
+            run.assert_not_called()
+            m.revoke_inactive_dns(NAMES)
+            disable.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-4:], ["revoke", "--cert-path", cert, "--delete-after-revoke"])
+
     def test_renew_skips_manual(self):
         with patch.object(m,"current",return_value=("manual",self.pair)),patch.object(m,"run") as run:
             m.renew(NAMES)

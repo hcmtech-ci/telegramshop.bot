@@ -57,7 +57,20 @@ For a previously initialized HCM installation using the dedicated managed Caddy 
 bash <(curl -fsSL https://raw.githubusercontent.com/hcmtech-ci/telegramshop.bot/main/install.sh) --ssl
 ```
 
-Modes: automatic Caddy ACME, Cloudflare DNS-01 via Certbot, import an existing publicly trusted certificate and private key, renew DNS-01, check status. This is a separate recovery path, not a new signed application release. It requires the original signed HCM setup archive and its unmodified dedicated HTTPS unit, and refuses unknown custom Caddy configurations. If installation stopped before creating these files, diagnose first. SSL recovery requires the existing backend to respond successfully on loopback /health. A failed original setup may have stopped hcm-go.service: use --diagnose and, only after confirming that no other Telegram poller is active and obtaining operator approval, recover/start the existing backend before attempting SSL recovery. The SSL helper does not start the application or recreate its databases.
+On a signed release that includes the SSL helper, run `hcm ssl`. Existing
+installations can use the standalone `--ssl` command above. The menu supports
+automatic Caddy ACME, Cloudflare DNS-01 via Certbot, manual certificate and
+private key paths, forced DNS-01 renewal, status, and revocation of the
+inactive HCM DNS-01 lineage. Switch to a verified replacement certificate
+before revocation. Caddy renews its own certificates automatically, and HCM
+installs a dedicated renewal timer for DNS-01. Manage external or manual
+certificate issuance and revocation through the relevant provider.
+
+The helper requires the original signed HCM setup archive, an unmodified
+dedicated HTTPS unit, and a healthy loopback backend. If the original setup
+stopped the service, check `--diagnose` and ensure there is no competing
+Telegram poller before starting the existing backend. SSL recovery does not
+recreate databases or start the application.
 
 For Cloudflare DNS-01, create a restricted API token with Zone DNS Edit access only for the relevant zone(s); enter it locally at the hidden prompt, never in chat, shell arguments or source control. Provide a contact email. The helper offers to install distribution Certbot and its Cloudflare DNS plugin. It uses a dedicated root-only ACME directory and schedules renewal via hcm-ssl-renew.timer. It verifies both hostnames and the certificate/key pair before replacing HCM's Caddyfile. All three certificate modes require successful locally resolved, publicly trusted HTTPS checks for Admin /health and Mini App /mini/ before reporting success. Automatic ACME may need several minutes; on failed checks or an interrupted operation the helper attempts to restore the previous configuration and prior HTTPS service state, and reports rollback failures. Renewal timer changes occur only after HTTPS verification. Forced termination or power loss still requires diagnostics and operator review. Imported certificates require manual renewal. Switching away from DNS-01 disables the dedicated timer, but retains existing certificate files and credentials for recovery; explicitly remove old credentials with a reviewed procedure if no longer needed.
 

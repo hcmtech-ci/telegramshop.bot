@@ -15,7 +15,7 @@ def file(n):
     f=a.directory/n
     if f.is_symlink() or not f.is_file(): raise SystemExit("Missing regular asset")
     return f
-linux={"hcm","hcm-release","hcm-go-launch","hcm-go.service","hcm.sig","release-key.txt","release-public.pem","install.sh","update.sh","rollback.sh","manage.py","setup.py","hcm-cli.sh","hcm-manager.py","hcm-docker.sh","CLI.md","INSTALL.md","ROLLBACK.md","README.md","CHANGELOG.md","UPDATE.md","RELEASE-NOTES.md","SHA256SUMS","hcm-update-worker.py","hcm-update.service","hcm-update.path","HCM-ENHANCEMENTS.md"}
+linux={"hcm","hcm-release","hcm-go-launch","hcm-go.service","hcm.sig","release-key.txt","release-public.pem","install.sh","update.sh","rollback.sh","manage.py","setup.py","hcm-cli.sh","hcm-manager.py","hcm-ssl.py", "hcm-docker.sh","CLI.md","INSTALL.md","ROLLBACK.md","README.md","CHANGELOG.md","UPDATE.md","RELEASE-NOTES.md","SHA256SUMS","hcm-update-worker.py","hcm-update.service","hcm-update.path","HCM-ENHANCEMENTS.md"}
 windows={"hcm","hcm.sig","release-public.pem","install-windows.ps1","WINDOWS-INSTALL.md","hcm-manage.ps1","hcm.cmd","CLI.md"}
 expected={"release-public.pem","RELEASE-NOTES.md","SHA256SUMS"}
 for arch in ("amd64","arm64"):

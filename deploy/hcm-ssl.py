@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """HCM dedicated Caddy certificate recovery; does not change DB, bot or firewall."""
 import ast
-import fcntl
 import getpass
-import grp
 import hashlib
 import json
 import os
 from pathlib import Path
+from contextlib import contextmanager
 import re
 import shutil
 import stat
@@ -15,7 +14,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 from urllib.parse import urlsplit
+
+if os.name == "posix":
+    import grp
 
 CONFIG = Path("/etc/hcm-go")
 ARCHIVE = Path("/opt/hcm-go/installer")
@@ -173,7 +176,12 @@ def dns_issue(names):
     old_credentials=credentials.read_bytes() if credentials.exists() else None
     replacement=None
     if old_credentials is None or prompt("Replace existing restricted Cloudflare API token?"):
-        token=getpass.getpass("Cloudflare API token (DNS Edit for your zone only): ").strip()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                token=getpass.getpass("Cloudflare API token (DNS Edit for your zone only): ").strip()
+            except getpass.GetPassWarning:
+                raise Error("A private terminal is required for the DNS token.") from None
         if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}",token): raise Error("Invalid token format")
         replacement=("dns_cloudflare_api_token = "+token+"\n").encode()
     email=input("ACME account email: ").strip()
@@ -341,15 +349,37 @@ def disable_timer():
         if p.read_bytes()!=RENEW_TIMER: raise Error("Unknown renewal timer")
         change_timer(False)
 
-def renew(names):
+def renew(names, force=False):
     mode,pair=current(names)
     if mode!="dns": print("DNS-01 renewal not active.");return
     require_backend()
-    run(certbot_args()+["renew","--cert-name",CERTNAME],timeout=600)
+    options = ["--force-renewal"] if force else []
+    run(certbot_args()+["renew","--cert-name",CERTNAME]+options,timeout=600)
     cert,key=lineage()
     if cert.read_bytes()==(pair/"fullchain.pem").read_bytes() and key.read_bytes()==(pair/"privkey.pem").read_bytes():
         print("Current certificate retained.");return
     activate(names,"dns",stage_pair(names,cert,key))
+
+def revoke_inactive_dns(names):
+    mode, pair = current(names)
+    if mode == "dns":
+        raise Error("Switch to a verified replacement certificate before revoking the DNS-01 certificate.")
+    cert, _ = lineage()
+    if not cert.is_file():
+        raise Error("No HCM DNS-01 certificate to revoke.")
+    # Compare the leaf certificate identity, since chain order or formatting can differ.
+    def fingerprint(path):
+        return run(["openssl", "x509", "-in", path, "-noout", "-sha256", "-fingerprint"]).stdout.strip()
+    if pair and fingerprint(cert) == fingerprint(pair / "fullchain.pem"):
+        raise Error("The manual TLS configuration still uses that certificate.")
+    require_backend()
+    local_https(names)
+    if not prompt("Permanently revoke the inactive HCM DNS-01 certificate and remove its renewal lineage?"):
+        return
+    disable_timer()
+    run(certbot_args() + ["revoke", "--cert-path", cert, "--delete-after-revoke"], timeout=180)
+    print("Inactive HCM DNS-01 certificate revoked and renewal lineage removed.")
+
 
 def status(names):
     mode,pair=current(names)
@@ -357,6 +387,8 @@ def status(names):
     print("Domains:",", ".join(names))
     print("Caddy:",run(["systemctl","is-active",SERVICE],check=False).stdout.decode().strip())
     if pair:
+        print("Certificate:", pair / "fullchain.pem")
+        print("Private key path:", pair / "privkey.pem")
         print(run(["openssl","x509","-in",pair/"fullchain.pem","-noout","-dates"]).stdout.decode().strip())
     try: local_https(names);print("Local HTTPS: OK")
     except Error as e: raise Error("SSL status unhealthy: "+str(e)) from None
@@ -368,36 +400,85 @@ def require_backend():
     if p.returncode or p.stdout.decode().strip()!="204":
         raise Error("HCM backend is not healthy. Recover/start the existing backend only after operator approval and checking Telegram poller conflicts; SSL recovery will not start it.")
 
-def main():
-    if os.geteuid()!=0: raise Error("Run as root")
+@contextmanager
+def locked_configuration():
+    import fcntl
+
     verify_managed()
-    names=domains()
     init_ssl()
-    lock=SSL/"lock"
-    fd=os.open(lock,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-    with os.fdopen(fd,"w") as f:
-        fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        if sys.argv[1:]==["--renew"]: renew(names);return
-        if sys.argv[1:]==["--status"]: status(names);return
-        if sys.argv[1:] or not sys.stdin.isatty(): raise Error("Use an interactive terminal")
-        mode,_=current(names)
-        print("HCM SSL certificate management\n1. Automatic Caddy SSL\n2. Cloudflare DNS-01\n3. Import trusted certificate\n4. Renew DNS-01 certificate\n5. Check SSL status\n0. Exit")
-        choice=input("Select: ").strip()
-        if choice=="0": return
-        if choice=="5": status(names);return
-        if choice=="4": renew(names);return
-        if choice not in ("1","2","3"): raise Error("Invalid selection")
-        if not prompt("Change only HCM HTTPS configuration?"): return
+    fd = os.open(SSL / "lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Error("Another HCM SSL operation is running. Retry after it finishes.") from None
+        yield domains()
+
+
+SSL_MENU = """HCM SSL certificate management
+1. Automatic Caddy SSL
+2. Cloudflare DNS-01
+3. Import trusted certificate
+4. Force renew DNS-01 certificate
+5. Check SSL status
+6. Revoke inactive DNS-01 certificate
+0. Back"""
+
+
+def run_choice(choice, names):
+    mode, _ = current(names)
+    if choice == "5":
+        status(names)
+    elif choice == "4":
+        if mode != "dns":
+            raise Error("Forced renewal is available for the active HCM DNS-01 certificate.")
+        if prompt("Force renewal of the HCM DNS-01 certificate?"):
+            require_backend()
+            renew(names, force=True)
+    elif choice == "6":
+        revoke_inactive_dns(names)
+    elif prompt("Change only HCM HTTPS configuration?"):
         require_backend()
-        if choice=="1":
-            activate(names,"auto",None,after_verify=disable_timer)
-        elif choice=="2":
-            cert,key=dns_issue(names)
-            pair=stage_pair(names,cert,key)
-            activate(names,"dns",pair,after_verify=install_timer)
+        if choice == "1":
+            activate(names, "auto", None, after_verify=disable_timer)
+        elif choice == "2":
+            cert, key = dns_issue(names)
+            activate(names, "dns", stage_pair(names, cert, key), after_verify=install_timer)
         else:
-            pair=stage_pair(names,input("Full certificate chain path: ").strip(),input("Private key path: ").strip())
-            activate(names,"manual",pair,after_verify=disable_timer)
+            cert = input("Full certificate chain path: ").strip()
+            key = input("Private key path: ").strip()
+            activate(names, "manual", stage_pair(names, cert, key), after_verify=disable_timer)
+
+
+def interactive_menu():
+    while True:
+        print(SSL_MENU)
+        choice = input("Select: ").strip()
+        if choice == "0":
+            return
+        if choice not in ("1", "2", "3", "4", "5", "6"):
+            print("Choose a listed SSL action.", file=sys.stderr)
+            continue
+        try:
+            with locked_configuration() as names:
+                run_choice(choice, names)
+        except Error as exc:
+            print("HCM SSL: " + str(exc), file=sys.stderr)
+
+
+def main():
+    if os.name != "posix" or os.geteuid() != 0:
+        raise Error("Run as root on Linux")
+    if sys.argv[1:] == ["--renew"]:
+        with locked_configuration() as names:
+            renew(names)
+    elif sys.argv[1:] == ["--status"]:
+        with locked_configuration() as names:
+            status(names)
+    elif sys.argv[1:] or not sys.stdin.isatty():
+        raise Error("Use an interactive terminal")
+    else:
+        interactive_menu()
 
 if __name__=="__main__":
     try: main()

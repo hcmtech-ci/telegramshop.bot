@@ -112,11 +112,11 @@ class CLITests(unittest.TestCase):
              patch.object(cli,"logs") as logs,patch.object(cli,"check_update") as check,\
              patch.object(cli,"protected") as protected,patch.object(cli,"domain") as domain,\
              patch.object(cli,"backup") as backup,patch.object(cli,"restore") as restore,\
-             patch.object(cli,"info") as info,patch.object(cli,"repair") as repair,patch.object(cli,"uninstall") as uninstall:
+             patch.object(cli,"info") as info,patch.object(cli,"repair") as repair,patch.object(cli,"uninstall") as uninstall, patch.object(cli,"ssl") as ssl:
             for cmd in cli.COMMANDS: cli.dispatch(cmd)
             self.assertEqual(service.call_count,3)
             self.assertEqual(protected.call_count,5)
-            for fn in (status,logs,check,domain,backup,restore,info,repair,uninstall):fn.assert_called_once()
+            for fn in (status,logs,check,domain,backup,restore,info,repair,uninstall,ssl):fn.assert_called_once()
         with self.assertRaises(cli.Error):cli.dispatch("unknown")
     def test_menu_mapping(self):
         self.assertEqual(len(cli.ACTIONS),len(cli.COMMANDS))
@@ -204,10 +204,87 @@ class WorkflowTests(unittest.TestCase):
             with patch.object(cli,"config",return_value={"BACKUP_ENCRYPTION_KEY":"fixture-only"}),patch.object(cli,"version",return_value="v1.0.0_hcm"),patch.object(cli,"confirm"),patch("builtins.input",return_value=str(archive)),patch.object(cli,"run",side_effect=run):
                 with self.assertRaises(cli.Error): cli.restore()
             self.assertFalse(any("start" in a for a in calls))
+    def test_domain_preserves_imported_certificate(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            config = Path(folder)
+            env = config / "service.env"
+            caddy = config / "Caddyfile"
+            env.write_text("fixture")
+            caddy.write_text("fixture custom TLS paths")
+            origins = {"ADMIN_WEB_ORIGIN": "https://admin.example.test",
+                       "MINI_APP_ORIGIN": "https://mini.example.test"}
+            source = ROOT / "deploy/public-distribution/setup.py"
+            import hashlib
+            manifest = {"files": {"setup.py": hashlib.sha256(source.read_bytes()).hexdigest()}}
+            with patch.multiple(cli, CONFIG=config, ENV=env, ARCHIVE=source.parent), \
+                 patch.object(cli, "config", return_value=origins), \
+                 patch.object(cli, "managed_https", return_value=True), \
+                 patch.object(cli, "verified_manifest", return_value=manifest), \
+                 patch.object(cli, "run") as run, patch("builtins.input") as user_input:
+                with self.assertRaisesRegex(cli.Error, "imported"):
+                    cli.domain()
+                run.assert_not_called()
+                user_input.assert_not_called()
+            self.assertEqual(caddy.read_text(), "fixture custom TLS paths")
+
+    def test_domain_refuses_concurrent_ssl_operation(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            config = Path(folder)
+            env, caddy = config / "service.env", config / "Caddyfile"
+            env.write_bytes(b"fixture")
+            caddy.write_bytes(setup.caddyfile("admin.example.test", "mini.example.test").encode())
+            origins = {"ADMIN_WEB_ORIGIN": "https://admin.example.test",
+                       "MINI_APP_ORIGIN": "https://mini.example.test"}
+            source = ROOT / "deploy/public-distribution/setup.py"
+            import hashlib
+            manifest = {"files": {"setup.py": hashlib.sha256(source.read_bytes()).hexdigest()}}
+            helper = MagicMock()
+            helper.Error = type("LockError", (Exception,), {})
+            helper.locked_configuration.side_effect = helper.Error("SSL operation busy")
+            with patch.multiple(cli, CONFIG=config, ENV=env, ARCHIVE=source.parent), \
+                 patch.object(cli, "config", return_value=origins), \
+                 patch.object(cli, "managed_https", return_value=True), \
+                 patch.object(cli, "verified_manifest", return_value=manifest), \
+                 patch.object(cli, "load_ssl_helper", return_value=helper), \
+                 patch.object(cli, "apply_domain") as apply, patch.object(cli, "confirm"), \
+                 patch("builtins.input", side_effect=["new-admin.example.test", "new-mini.example.test"]):
+                with self.assertRaisesRegex(cli.Error, "SSL operation busy"):
+                    cli.domain()
+                apply.assert_not_called()
+
     def test_external_domain_never_changes_services(self):
         with patch.object(cli,"config",return_value={}),patch.object(cli,"managed_https",return_value=False),patch.object(cli,"run") as run:
             with self.assertRaises(cli.Error): cli.domain()
             run.assert_not_called()
+
+class SSLMenuTests(unittest.TestCase):
+    def test_interactive_menu_releases_lock_and_returns_after_error(self):
+        from contextlib import contextmanager
+
+        ssl = load("hcm_ssl_menu", "deploy/hcm-ssl.py")
+        names = ("admin.example.test", "mini.example.test")
+        events = []
+
+        @contextmanager
+        def locked():
+            events.append("locked")
+            try:
+                yield names
+            finally:
+                events.append("released")
+
+        def act(choice, observed_names):
+            self.assertEqual(observed_names, names)
+            events.append(choice)
+            if choice == "4":
+                raise ssl.Error("renewal test failure")
+
+        with patch.object(ssl, "locked_configuration", locked), patch.object(ssl, "run_choice", act), \
+             patch("builtins.input", side_effect=["invalid", "4", "5", "0"]), patch("sys.stderr") as stderr:
+            ssl.interactive_menu()
+        self.assertEqual(events, ["locked", "4", "released", "locked", "5", "released"])
+        self.assertIn("renewal test failure", "".join(call.args[0] for call in stderr.write.call_args_list))
+
 
 if __name__=="__main__":unittest.main()
 

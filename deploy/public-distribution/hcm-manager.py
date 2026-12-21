@@ -35,9 +35,9 @@ ACTIONS = ["Start HCM Manager", "Stop HCM Manager", "Restart HCM Manager", "Serv
            "View Logs", "Check for Updates", "Update HCM Manager", "Rollback Version",
            "Manage Admin Credentials", "Configure Telegram Bot", "Configure Domain and HTTPS",
            "Backup Database", "Restore Database", "System Information", "Emergency Stop",
-           "Repair Installation", "Uninstall HCM Manager"]
+           "Repair Installation", "Uninstall HCM Manager", "Manage SSL Certificates"]
 COMMANDS = ["start", "stop", "restart", "status", "logs", "check-update", "update", "rollback",
-            "admin", "telegram", "domain", "backup", "restore", "info", "emergency-stop", "repair", "uninstall"]
+            "admin", "telegram", "domain", "backup", "restore", "info", "emergency-stop", "repair", "uninstall", "ssl"]
 
 class Error(Exception):
     pass
@@ -359,11 +359,6 @@ def domain():
     cfg=config()
     if not managed_https():
         raise Error("External HTTPS proxy mode: configure the proxy using INSTALL.md, then update the protected service origins.")
-    admin=input("New Admin hostname: ").strip().lower()
-    mini=input("New Mini App hostname: ").strip().lower()
-    if not DOMAIN.fullmatch(admin) or not DOMAIN.fullmatch(mini) or admin==mini:
-        raise Error("Two distinct valid hostnames are required.")
-    confirm("Change HTTPS origins and restart only HCM services?")
     import importlib.util
     manifest=verified_manifest()
     source=ARCHIVE/"setup.py"
@@ -372,7 +367,30 @@ def domain():
     spec=importlib.util.spec_from_file_location("hcm_setup",ARCHIVE/"setup.py")
     setup=importlib.util.module_from_spec(spec);spec.loader.exec_module(setup)
     caddy=CONFIG/"Caddyfile"
+    if caddy.is_symlink():
+        raise Error("Custom HTTPS configuration requires manual review.")
     old_env=ENV.read_bytes(); old_caddy=caddy.read_bytes()
+    old_origins = [cfg.get(key, "") for key in ("ADMIN_WEB_ORIGIN", "MINI_APP_ORIGIN")]
+    if any(not value.startswith("https://") or not DOMAIN.fullmatch(value[8:]) for value in old_origins):
+        raise Error("Configured HTTPS origins require manual review.")
+    if old_caddy != setup.caddyfile(*(value[8:] for value in old_origins)).encode():
+        raise Error("Custom or imported certificate configuration detected. Use hcm ssl to switch to automatic Caddy before changing domains.")
+    admin=input("New Admin hostname: ").strip().lower()
+    mini=input("New Mini App hostname: ").strip().lower()
+    if not DOMAIN.fullmatch(admin) or not DOMAIN.fullmatch(mini) or admin==mini:
+        raise Error("Two distinct valid hostnames are required.")
+    confirm("Change HTTPS origins and restart only HCM services?")
+    helper = load_ssl_helper()
+    try:
+        with helper.locked_configuration():
+            apply_domain(setup, caddy, cfg, old_env, old_caddy, admin, mini)
+    except helper.Error as exc:
+        raise Error(str(exc)) from None
+
+
+def apply_domain(setup, caddy, cfg, old_env, old_caddy, admin, mini):
+    if caddy.read_bytes() != old_caddy or ENV.read_bytes() != old_env:
+        raise Error("HTTPS configuration changed while awaiting confirmation. Retry after inspection.")
     saved=CONFIG/("domain-backup-"+str(time.time_ns()))
     saved.mkdir(mode=0o700)
     (saved/"service.env").write_bytes(old_env);(saved/"service.env").chmod(0o600)
@@ -385,11 +403,36 @@ def domain():
         run("systemctl","restart","hcm-go.service","hcm-https.service")
         setup.health("https://"+admin+"/health",300)
         setup.health("https://"+mini+"/mini/",60)
-    except Exception:
+    except (Exception, KeyboardInterrupt):
         replace_file(ENV,old_env,0o600);replace_file(caddy,old_caddy,0o644)
         run("systemctl","restart","hcm-go.service","hcm-https.service")
         raise Error("HTTPS change failed; previous configuration restored. Check service health.") from None
     say("HTTPS configuration verified. Previous configuration retained at "+str(saved),"32")
+
+
+def verified_ssl_source():
+    manifest = verified_manifest()
+    source = ARCHIVE / "hcm-ssl.py"
+    expected = manifest["files"].get(source.name)
+    if not expected:
+        raise Error("This installed release has no signed SSL helper. Use its standalone SSL recovery documentation.")
+    if source.is_symlink() or not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != expected:
+        raise Error("Signed SSL helper does not match its manifest.")
+    return source
+
+
+def load_ssl_helper():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hcm_ssl", verified_ssl_source())
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+def ssl():
+    run("/usr/bin/python3", "-I", verified_ssl_source(), interactive=True, timeout=None)
+
 
 def verified_manifest():
     key=ARCHIVE/"release-public.pem"
@@ -502,6 +545,7 @@ def dispatch(action):
     elif action=="info": info()
     elif action=="repair": repair()
     elif action=="uninstall": uninstall()
+    elif action=="ssl": ssl()
 
 def main():
     if len(sys.argv)>2:

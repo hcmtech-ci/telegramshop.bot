@@ -275,7 +275,12 @@ def telegram_preflight(token, polling):
     print("Telegram bot token verified. Live polling still requires a /start test.")
 
 
+def progress(percent, message):
+    print(f"[{percent}%] {message}", flush=True)
+
+
 def install(pin, admin, mini, repo, username, telegram_id, password, token, polling, managed):
+    progress(0, "Checking installation prerequisites")
     fresh_paths(managed)
     telegram_preflight(token, polling)
     os.umask(0o022)
@@ -302,6 +307,7 @@ def install(pin, admin, mini, repo, username, telegram_id, password, token, poll
                       HCM_RELEASE_KEY_SHA256=pin.lower(), HCM_UPDATE_QUEUE_DIR=str(QUEUE),
                       HCM_UPDATE_STATUS_FILE=str(STATUS / "status.json"),
                       HCM_UPDATE_HEALTH_URL="http://" + BIND + "/health")
+        progress(20, "Service account and directories prepared")
         write_new(CONFIG / "service.env", env_bytes(values))
         command(sys.executable, "-B", BASE / "manage.py", "install", "--trusted-key-sha256", pin)
         app = (RELEASE / "releases") / json.loads((BASE / "manifest.json").read_text())["version"] / "hcm"
@@ -314,6 +320,7 @@ def install(pin, admin, mini, repo, username, telegram_id, password, token, poll
                       {"hcm", "hcm-release", "install.sh", "update.sh", "rollback.sh", "hcm-cli.sh"} else 0o600)
         write_new(LIB / "hcm-manager.py", (BASE / "hcm-manager.py").read_bytes(), 0o755)
         write_new(CLI, (BASE / "hcm-cli.sh").read_bytes(), 0o755)
+        progress(40, "Signed application and management CLI installed")
         command("runuser", "-u", "hcm-go", "--", app, "init-databases", "--data-dir", DATA / "data",
                 "--owner", username, "--telegram-id", telegram_id,
                 data=(password + "\n" + password + "\n").encode(), timeout=300)
@@ -322,6 +329,7 @@ def install(pin, admin, mini, repo, username, telegram_id, password, token, poll
                 CONFIG / "service.env", timeout=300,
                 env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
                      "BACKUP_ENCRYPTION_KEY": values["BACKUP_ENCRYPTION_KEY"]})
+        progress(60, "Databases initialized and encrypted backup created")
         for src, dest, mode in (("hcm-update-worker.py", LIB / "hcm-update-worker.py", 0o755),
                                 ("hcm-update.service", UNIT / "hcm-update.service", 0o644),
                                 ("hcm-update.path", UNIT / "hcm-update.path", 0o644)):
@@ -340,6 +348,7 @@ def install(pin, admin, mini, repo, username, telegram_id, password, token, poll
         for unit in ["hcm-go.service"] + (["hcm-https.service"] if managed else []):
             started.append(unit)
             command("systemctl", "start", unit)
+        progress(80, "Services started, checking backend and HTTPS")
         health("http://" + BIND + "/health", 30)
         health("https://" + admin + "/health", 300)
         # Mini host intentionally has no /health route. Check its real public entry point.
@@ -347,6 +356,7 @@ def install(pin, admin, mini, repo, username, telegram_id, password, token, poll
         for unit in ["hcm-go.service", "hcm-update.path"] + (["hcm-https.service"] if managed else []):
             enabled.append(unit)
             command("systemctl", "enable", "--now", unit)
+        progress(100, "Installation and health checks complete")
     except (SetupError, OSError, ValueError, KeyboardInterrupt) as exc:
         for unit in reversed(enabled):
             try: command("systemctl", "disable", unit)
@@ -390,16 +400,18 @@ def main():
         print("Restrict the Mini App host to /mini, /mini/* and /api/mini/*; preserve Host and Origin.")
         print("The installer will verify both public HTTPS endpoints before enabling startup.")
     print("Fresh installation only. No existing database will be replaced.")
-    if input("Type INSTALL to confirm: ") != "INSTALL":
+    if not yes("Install HCM Manager on this host"):
         print("Cancelled. No changes made.")
         return
     install(a.trusted_key_sha256.lower(), admin, mini, repo, username, telegram_id, password, token, polling, managed)
     print("VPS-side installation and HTTPS health checks passed. Admin: https://" + admin + "/console/")
+    print("Owner username: " + username)
+    print("Sign in with the password you entered during setup.")
     print("Mini App: https://" + mini + "/mini/")
     print("Verify both URLs from an independent network. Public access is not yet confirmed.")
     print("Save both encryption keys from /etc/hcm-go/service.env to your offline secret vault.")
     print("Telegram polling is " + ("enabled; send /start to confirm." if polling else "disabled."))
-    
+
 if __name__ == "__main__":
     try:
         main()
