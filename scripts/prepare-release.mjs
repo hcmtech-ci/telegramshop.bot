@@ -12,10 +12,10 @@ if (!rel || (!rel.startsWith('..'+sep) && rel !== '..' && !isAbsolute(rel)))
   throw Error('Output must be outside the repository');
 if (existsSync(output)) throw Error('Output directory already exists');
 const roots = new Set(['app','scripts','tests','deploy','migration','.github']);
-const top = new Set(['README.md','AGENTS.md','.gitignore','.dockerignore','Dockerfile',
+const top = new Set(['README.md','INSTALL.md','AGENTS.md','.gitignore','.dockerignore','Dockerfile',
   'deploy/security-static-findings.csv',
   'migration/go-prototype/Dockerfile','migration/go-prototype/.dockerignore','migration/go-prototype/.env.hcm.example',
-  'compose.yaml','install.sh','requirements.txt','run.py','bot.py',
+  'compose.yaml','install.sh','install-python.sh','requirements.txt','run.py','bot.py',
   '.env.example','.env.compose.example','.env.compose-owner.example']);
 const extensions = new Set(['.go','.mod','.sum','.sql','.py','.mjs','.js','.css','.html',
   '.md','.sh','.service','.template','.yaml','.yml','.json','.txt','.toml',
