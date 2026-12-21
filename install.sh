@@ -413,6 +413,12 @@ def verify_managed():
     # Refuse overrides that change the service execution environment.
     if any(p.exists() or p.is_symlink() for p in (UNIT_DIR/(SERVICE+".d"),Path("/run/systemd/system")/(SERVICE+".d"))):
         raise Error("Custom HTTPS service overrides require manual review")
+    # systemd also loads global/alias/runtime drop-ins and may retain a stale unit.
+    effective=run(["systemctl","show","--all",SERVICE,"--property=FragmentPath","--property=DropInPaths",
+                   "--property=NeedDaemonReload"]).stdout.decode().splitlines()
+    props=dict(line.split("=",1) for line in effective if "=" in line)
+    if props.get("FragmentPath")!=str(UNIT) or props.get("DropInPaths")!="" or props.get("NeedDaemonReload")!="no":
+        raise Error("Effective HTTPS service differs from the managed unit; inspect systemd before SSL recovery")
     trusted(CADDY)
 
 def current(names):
@@ -464,19 +470,28 @@ def dns_issue(names):
     prepare_certbot()
     credentials=SSL/"cloudflare.ini"
     if credentials.exists() or credentials.is_symlink(): trusted(credentials)
-    if not credentials.exists() or prompt("Replace existing restricted Cloudflare API token?"):
+    if credentials.exists() and credentials.stat().st_mode & 0o077: raise Error("Unsafe Cloudflare credentials permissions")
+    old_credentials=credentials.read_bytes() if credentials.exists() else None
+    replacement=None
+    if old_credentials is None or prompt("Replace existing restricted Cloudflare API token?"):
         token=getpass.getpass("Cloudflare API token (DNS Edit for your zone only): ").strip()
         if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}",token): raise Error("Invalid token format")
-        atomic(credentials,("dns_cloudflare_api_token = "+token+"\n").encode())
-    if credentials.stat().st_mode & 0o077: raise Error("Unsafe Cloudflare credentials permissions")
+        replacement=("dns_cloudflare_api_token = "+token+"\n").encode()
     email=input("ACME account email: ").strip()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or email.startswith("-"):
         raise Error("A valid contact email is required")
     print("Requesting DNS-01 certificate; this may take several minutes.",flush=True)
-    run(certbot_args()+["certonly","--dns-cloudflare","--dns-cloudflare-credentials",credentials,
-                       "--dns-cloudflare-propagation-seconds","90","--agree-tos","--email",email,
-                       "--cert-name",CERTNAME,"--keep-until-expiring","-d",names[0],"-d",names[1]],timeout=600)
-    return lineage()
+    try:
+        if replacement is not None: atomic(credentials,replacement)
+        run(certbot_args()+["certonly","--dns-cloudflare","--dns-cloudflare-credentials",credentials,
+                           "--dns-cloudflare-propagation-seconds","90","--agree-tos","--email",email,
+                           "--cert-name",CERTNAME,"--keep-until-expiring","-d",names[0],"-d",names[1]],timeout=600)
+        return lineage()
+    except (Exception, KeyboardInterrupt):
+        if replacement is not None:
+            if old_credentials is None: credentials.unlink(missing_ok=True)
+            else: atomic(credentials,old_credentials)
+        raise
 
 def lineage():
     p=SSL/"acme"/"live"/CERTNAME
@@ -504,7 +519,7 @@ def stage_pair(names, cert, key):
         privpub=run(["openssl","pkey","-in",private,"-passin","pass:","-pubout"]).stdout.strip()
         if pub!=privpub: raise Error("Certificate and key do not match")
         return pair
-    except Exception:
+    except (Exception, KeyboardInterrupt):
         shutil.rmtree(pair)
         raise
 
@@ -515,7 +530,20 @@ def local_https(names):
         if p.returncode or p.stdout.decode().strip()!=expected:
             raise Error("Local HTTPS health failed for "+name)
 
-def activate(names, mode, pair):
+def wait_https(names, mode):
+    # Caddy ACME may need several minutes to complete authorization.
+    attempts = 60 if mode == "auto" else 5
+    deadline = time.monotonic() + (300 if mode == "auto" else 60)
+    for attempt in range(attempts):
+        try:
+            local_https(names)
+            return
+        except Error:
+            remaining = deadline - time.monotonic()
+            if attempt == attempts - 1 or remaining <= 0: raise
+            time.sleep(min(remaining,5 if mode == "auto" else 2))
+
+def activate(names, mode, pair, after_verify=None):
     current(names)  # refuse unknown config
     old=CADDY.read_bytes()
     state=SSL/"mode.json"
@@ -525,30 +553,39 @@ def activate(names, mode, pair):
     new=caddyfile(names,pair)
     draft=SSL/"Caddyfile.candidate"
     atomic(draft,new,0o644)
-    run(["/usr/bin/caddy","validate","--config",draft,"--adapter","caddyfile"])
+    try:
+        run(["/usr/bin/caddy","validate","--config",draft,"--adapter","caddyfile"])
+    except (Exception, KeyboardInterrupt):
+        draft.unlink(missing_ok=True)
+        raise
     try:
         atomic(CADDY,new,0o644)
         if mode!="auto":
             atomic(SSL/"mode.json",json.dumps({"mode":mode,"domains":list(names),"pair":pair.name}).encode())
+        else:
+            state.unlink(missing_ok=True)
         run(["systemctl","restart",SERVICE])
-        if mode!="auto":
-            for attempt in range(5):
-                try:
-                    local_https(names)
-                    break
-                except Error:
-                    if attempt==4: raise
-                    time.sleep(2)
-    except Exception:
-        atomic(CADDY,old,0o644)
-        if oldmode is not None: atomic(SSL/"mode.json",oldmode)
-        else: (SSL/"mode.json").unlink(missing_ok=True)
-        run(["systemctl","restart" if was_active else "stop",SERVICE],check=False)
-        raise Error("HTTPS change failed; prior Caddyfile restored. Check local service and network.") from None
+        wait_https(names,mode)
+        if after_verify is not None:
+            after_verify()
+    except (Exception, KeyboardInterrupt) as exc:
+        try:
+            atomic(CADDY,old,0o644)
+            if oldmode is not None: atomic(state,oldmode)
+            else: state.unlink(missing_ok=True)
+        except (Exception, KeyboardInterrupt):
+            raise Error("HTTPS rollback could not restore configuration; inspect HCM files locally.") from None
+        try:
+            restored=run(["systemctl","restart" if was_active else "stop",SERVICE],check=False)
+        except Error:
+            raise Error("Prior Caddyfile restored, but HTTPS service rollback failed; inspect systemd.") from None
+        if restored.returncode:
+            raise Error("Prior Caddyfile restored, but HTTPS service rollback failed; inspect systemd.") from None
+        detail = " ("+str(exc)+")" if isinstance(exc,Error) else ""
+        raise Error("HTTPS change failed; prior Caddyfile restored."+detail+" Check local service and network.") from None
     finally:
         draft.unlink(missing_ok=True)
-    if mode=="auto": (SSL/"mode.json").unlink(missing_ok=True)
-    print("Caddy configuration activated." if mode=="auto" else "Local certificate and HTTPS routes verified.")
+    print("Local certificate and HTTPS routes verified.")
     print("Verify HTTPS from a separate network; DNS-01 does not repair public port 443.")
 
 RENEW_SERVICE=b"""[Unit]
@@ -568,6 +605,24 @@ RandomizedDelaySec=2h
 WantedBy=timers.target
 """
 
+def change_timer(enable):
+    timer="hcm-ssl-renew.timer"
+    state=run(["systemctl","is-enabled",timer],check=False).stdout.decode().strip()
+    if state not in ("enabled","disabled"):
+        raise Error("Unexpected HCM renewal timer state; inspect systemd")
+    active=run(["systemctl","is-active","--quiet",timer],check=False).returncode==0
+    try:
+        run(["systemctl","enable" if enable else "disable","--now",timer])
+    except (Exception, KeyboardInterrupt):
+        # enable/disable --now can partly succeed before returning an error.
+        try:
+            a=run(["systemctl","enable" if state=="enabled" else "disable",timer],check=False)
+            b=run(["systemctl","start" if active else "stop",timer],check=False)
+            if a.returncode or b.returncode: raise Error("Timer rollback failed")
+        except (Exception, KeyboardInterrupt):
+            raise Error("Renewal timer rollback failed; inspect systemd") from None
+        raise
+
 def install_timer():
     for p,data,mode in ((HELPER,Path(__file__).read_bytes(),0o755),(UNIT_DIR/"hcm-ssl-renew.service",RENEW_SERVICE,0o644),
                         (UNIT_DIR/"hcm-ssl-renew.timer",RENEW_TIMER,0o644)):
@@ -578,18 +633,19 @@ def install_timer():
                         (UNIT_DIR/"hcm-ssl-renew.timer",RENEW_TIMER,0o644)):
         if not p.exists(): atomic(p,data,mode)
     run(["systemctl","daemon-reload"])
-    run(["systemctl","enable","--now","hcm-ssl-renew.timer"])
+    change_timer(True)
 
 def disable_timer():
     p=UNIT_DIR/"hcm-ssl-renew.timer"
     if p.exists() or p.is_symlink():
         trusted(p)
         if p.read_bytes()!=RENEW_TIMER: raise Error("Unknown renewal timer")
-        run(["systemctl","disable","--now","hcm-ssl-renew.timer"])
+        change_timer(False)
 
 def renew(names):
     mode,pair=current(names)
     if mode!="dns": print("DNS-01 renewal not active.");return
+    require_backend()
     run(certbot_args()+["renew","--cert-name",CERTNAME],timeout=600)
     cert,key=lineage()
     if cert.read_bytes()==(pair/"fullchain.pem").read_bytes() and key.read_bytes()==(pair/"privkey.pem").read_bytes():
@@ -604,7 +660,14 @@ def status(names):
     if pair:
         print(run(["openssl","x509","-in",pair/"fullchain.pem","-noout","-dates"]).stdout.decode().strip())
     try: local_https(names);print("Local HTTPS: OK")
-    except Error as e: print(str(e))
+    except Error as e: raise Error("SSL status unhealthy: "+str(e)) from None
+
+def require_backend():
+    p=run(["curl","-q","--noproxy","*","--silent","--show-error","--output","/dev/null",
+           "--write-out","%{http_code}","--connect-timeout","5","--max-time","10",
+           "http://127.0.0.1:8099/health"],check=False)
+    if p.returncode or p.stdout.decode().strip()!="204":
+        raise Error("HCM backend is not healthy. Recover/start the existing backend only after operator approval and checking Telegram poller conflicts; SSL recovery will not start it.")
 
 def main():
     if os.geteuid()!=0: raise Error("Run as root")
@@ -626,16 +689,16 @@ def main():
         if choice=="4": renew(names);return
         if choice not in ("1","2","3"): raise Error("Invalid selection")
         if not prompt("Change only HCM HTTPS configuration?"): return
+        require_backend()
         if choice=="1":
-            activate(names,"auto",None);disable_timer()
+            activate(names,"auto",None,after_verify=disable_timer)
         elif choice=="2":
             cert,key=dns_issue(names)
             pair=stage_pair(names,cert,key)
-            install_timer()
-            activate(names,"dns",pair)
+            activate(names,"dns",pair,after_verify=install_timer)
         else:
             pair=stage_pair(names,input("Full certificate chain path: ").strip(),input("Private key path: ").strip())
-            activate(names,"manual",pair);disable_timer()
+            activate(names,"manual",pair,after_verify=disable_timer)
 
 if __name__=="__main__":
     try: main()

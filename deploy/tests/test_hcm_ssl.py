@@ -1,7 +1,11 @@
 import ast
+import hashlib
 import importlib.util
 import json
 import pathlib
+import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
@@ -45,7 +49,7 @@ class Tests(unittest.TestCase):
             m.activate(NAMES,"dns",self.pair)
         self.assertEqual(m.current(NAMES),("dns",self.pair))
     def test_activate_rollback(self):
-        with patch.object(m,"atomic",side_effect=self.write),patch.object(m,"run",return_value=Mock(returncode=0)),patch.object(m,"local_https",side_effect=m.Error("fixture")):
+        with patch.object(m,"atomic",side_effect=self.write),patch.object(m,"run",return_value=Mock(returncode=0)),patch.object(m,"local_https",side_effect=m.Error("fixture")),patch.object(m.time,"sleep"):
             with self.assertRaises(m.Error):m.activate(NAMES,"dns",self.pair)
         self.assertEqual(m.current(NAMES),("auto",None))
         self.assertFalse((self.ssl/"mode.json").exists())
@@ -70,5 +74,127 @@ class Tests(unittest.TestCase):
             m.dns_issue(NAMES)
         self.assertNotIn("x"*40,str(run.call_args))
         self.assertIn("x"*40,(self.ssl/"cloudflare.ini").read_text())
+
+    def test_auto_requires_https_and_restores_manual(self):
+        state=self.ssl/"mode.json"
+        state.write_text(json.dumps(dict(mode="manual",pair=self.pair.name,domains=list(NAMES))))
+        old=state.read_bytes()
+        self.caddy.write_bytes(m.caddyfile(NAMES,self.pair))
+        after=Mock()
+        with patch.object(m,"atomic",side_effect=self.write),patch.object(m,"run",return_value=Mock(returncode=0)),patch.object(m,"local_https",side_effect=m.Error("fixture")) as health,patch.object(m.time,"sleep"):
+            with self.assertRaisesRegex(m.Error,"prior Caddyfile restored"):
+                m.activate(NAMES,"auto",None,after_verify=after)
+        self.assertEqual(health.call_count,60)
+        self.assertEqual(m.current(NAMES),("manual",self.pair))
+        self.assertEqual(state.read_bytes(),old)
+        after.assert_not_called()
+
+    def test_auto_success_waits_for_https_before_timer_change(self):
+        after=Mock()
+        with patch.object(m,"atomic",side_effect=self.write),patch.object(m,"run",return_value=Mock(returncode=0)),patch.object(m,"local_https",side_effect=[m.Error("pending"),None]) as health,patch.object(m.time,"sleep"):
+            m.activate(NAMES,"auto",None,after_verify=after)
+        self.assertEqual(health.call_count,2)
+        after.assert_called_once()
+
+    def test_keyboard_interrupt_restores_configuration(self):
+        with patch.object(m,"atomic",side_effect=self.write),patch.object(m,"run",return_value=Mock(returncode=0)),patch.object(m,"local_https",side_effect=KeyboardInterrupt):
+            with self.assertRaisesRegex(m.Error,"prior Caddyfile restored"):
+                m.activate(NAMES,"dns",self.pair)
+        self.assertEqual(m.current(NAMES),("auto",None))
+        self.assertFalse((self.ssl/"Caddyfile.candidate").exists())
+
+    def test_failed_timer_install_rolls_back_https(self):
+        with patch.object(m,"atomic",side_effect=self.write),patch.object(m,"run",return_value=Mock(returncode=0)),patch.object(m,"local_https"),patch.object(m,"install_timer",side_effect=m.Error("timer failed")) as after:
+            with self.assertRaisesRegex(m.Error,"timer failed"):
+                m.activate(NAMES,"dns",self.pair,after_verify=after)
+        self.assertEqual(m.current(NAMES),("auto",None))
+        after.assert_called_once()
+
+    def test_failed_service_rollback_reported(self):
+        def command(args,**kwargs):
+            if args[:2]==["systemctl","restart"] and kwargs.get("check") is False:
+                return Mock(returncode=1)
+            return Mock(returncode=0)
+        with patch.object(m,"atomic",side_effect=self.write),patch.object(m,"run",side_effect=command),patch.object(m,"wait_https",side_effect=m.Error("fixture")):
+            with self.assertRaisesRegex(m.Error,"service rollback failed"):
+                m.activate(NAMES,"dns",self.pair)
+        self.assertEqual(m.current(NAMES),("auto",None))
+
+    def test_validation_failure_cleans_candidate(self):
+        def command(args,**kwargs):
+            if args[0]=="/usr/bin/caddy": raise m.Error("bad config")
+            return Mock(returncode=0)
+        with patch.object(m,"atomic",side_effect=self.write),patch.object(m,"run",side_effect=command):
+            with self.assertRaisesRegex(m.Error,"bad config"):
+                m.activate(NAMES,"dns",self.pair)
+        self.assertFalse((self.ssl/"Caddyfile.candidate").exists())
+        self.assertEqual(m.current(NAMES),("auto",None))
+
+    def test_unhealthy_backend_refused(self):
+        with patch.object(m,"run",return_value=Mock(returncode=7,stdout=b"000")):
+            with self.assertRaisesRegex(m.Error,"backend is not healthy"):m.require_backend()
+
+    def test_credentials_restored_when_certbot_fails(self):
+        creds=self.ssl/"cloudflare.ini"
+        creds.write_bytes(b"dns_cloudflare_api_token = old-token\n")
+        creds.chmod(0o600)
+        with patch.object(m,"prepare_certbot"),patch.object(m,"atomic",side_effect=self.write),patch.object(m,"prompt",return_value=True),patch.object(m.getpass,"getpass",return_value="x"*40),patch("builtins.input",return_value="ops@example.test"),patch.object(m,"run",side_effect=m.Error("certbot failed")):
+            with self.assertRaisesRegex(m.Error,"certbot failed"):m.dns_issue(NAMES)
+        self.assertEqual(creds.read_bytes(),b"dns_cloudflare_api_token = old-token\n")
+
+    def test_timer_partial_failure_restores_prior_state(self):
+        calls=[]
+        def command(args,**kwargs):
+            calls.append(args)
+            if args[1]=="is-enabled":return Mock(stdout=b"disabled\n",returncode=1)
+            if args[1]=="is-active":return Mock(returncode=3)
+            if args[1:3]==["enable","--now"]:raise m.Error("timer failed")
+            return Mock(returncode=0)
+        with patch.object(m,"run",side_effect=command):
+            with self.assertRaisesRegex(m.Error,"timer failed"):m.change_timer(True)
+        self.assertEqual(calls[-2:],[["systemctl","disable","hcm-ssl-renew.timer"],["systemctl","stop","hcm-ssl-renew.timer"]])
+
+    def test_effective_systemd_dropin_refused(self):
+        archive=self.ssl/"installer";archive.mkdir()
+        unit=self.ssl/"hcm-https.service"
+        unit.write_text("fixture")
+        setup=b'HTTPS_UNIT="fixture"'
+        (archive/"setup.py").write_bytes(setup)
+        key=b"fixture-key"
+        (archive/"release-public.pem").write_bytes(key)
+        (archive/"manifest.json").write_text(json.dumps({"files":{"setup.py":hashlib.sha256(setup).hexdigest()}}))
+        for extra in ("DropInPaths=/etc/systemd/system/service.d/override.conf","NeedDaemonReload=yes","FragmentPath=/run/systemd/system/hcm-https.service"):
+            props={"FragmentPath":str(unit),"DropInPaths":"","NeedDaemonReload":"no"}
+            k,v=extra.split("=",1);props[k]=v
+            response="\n".join(k+"="+v for k,v in props.items()).encode()
+            with self.subTest(extra=extra),patch.multiple(m,ARCHIVE=archive,CONFIG=self.ssl,UNIT=unit,UNIT_DIR=self.ssl,PIN=hashlib.sha256(key).hexdigest()),patch.object(m,"run",return_value=Mock(stdout=response,returncode=0)):
+                with self.assertRaisesRegex(m.Error,"Effective HTTPS service differs"):m.verify_managed()
+
+    def test_status_returns_failure_on_unhealthy_https(self):
+        with patch.object(m,"run",return_value=Mock(stdout=b"active",returncode=0)),patch.object(m,"local_https",side_effect=m.Error("fixture")):
+            with self.assertRaisesRegex(m.Error,"status unhealthy"):m.status(NAMES)
+
+    @unittest.skipUnless(shutil.which("openssl"),"OpenSSL unavailable")
+    def test_real_openssl_synthetic_chain_and_key(self):
+        root=self.ssl
+        def openssl(*args):
+            subprocess.run(["openssl",*map(str,args)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        openssl("req","-x509","-newkey","rsa:2048","-nodes","-keyout",root/"ca.key","-out",root/"ca.pem",
+                "-days","3","-subj","/CN=HCM synthetic test CA","-addext","basicConstraints=critical,CA:TRUE")
+        openssl("req","-newkey","rsa:2048","-nodes","-keyout",root/"leaf.key","-out",root/"leaf.csr","-subj","/CN="+NAMES[0])
+        ext=root/"ext"
+        ext.write_text("basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:"+NAMES[0]+",DNS:"+NAMES[1]+"\nextendedKeyUsage=serverAuth\n")
+        openssl("x509","-req","-in",root/"leaf.csr","-CA",root/"ca.pem","-CAkey",root/"ca.key","-CAcreateserial",
+                "-out",root/"leaf.pem","-days","2","-extfile",ext)
+        openssl("genpkey","-algorithm","RSA","-out",root/"wrong.key","-pkeyopt","rsa_keygen_bits:2048")
+        chain=root/"chain.pem"
+        chain.write_bytes((root/"leaf.pem").read_bytes()+(root/"ca.pem").read_bytes())
+        # Only this process trusts the synthetic fixture CA; never change the system trust store.
+        with patch.object(m,"atomic",side_effect=self.write),patch.object(m.os,"chown"),patch.object(m.grp,"getgrnam",return_value=Mock(gr_gid=os.getgid())),patch.dict(os.environ,{"SSL_CERT_FILE":str(root/"ca.pem")}):
+            pair=m.stage_pair(NAMES,chain,root/"leaf.key")
+            self.assertTrue(pair.is_dir())
+            with self.assertRaises(m.Error):m.stage_pair(NAMES,chain,root/"wrong.key")
+            with self.assertRaises(m.Error):m.stage_pair((NAMES[0],"wrong.example.test"),chain,root/"leaf.key")
+            self.assertEqual(set(root.glob("pair-*")),{self.pair,pair})
 
 if __name__=="__main__":unittest.main()
