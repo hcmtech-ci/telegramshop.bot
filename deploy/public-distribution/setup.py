@@ -238,8 +238,46 @@ def health(url, seconds):
         time.sleep(2)
     raise SetupError("Health or TLS verification failed for " + url + ".")
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def telegram_preflight(token, polling):
+    if not TOKEN.fullmatch(token):
+        raise SetupError("Telegram bot token format is invalid.")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+    def query(method):
+        # Never include the request URL or raw exception in diagnostics.
+        try:
+            req = urllib.request.Request("https://api.telegram.org/bot" + token + "/" + method,
+                                         data=b"{}", headers={"Content-Type": "application/json"})
+            with opener.open(req, timeout=12) as response:
+                payload = json.loads(response.read(65536))
+            if not isinstance(payload, dict) or payload.get("ok") is not True or not isinstance(payload.get("result"), dict):
+                raise ValueError()
+            return payload["result"]
+        except urllib.error.HTTPError as exc:
+            raise SetupError("Telegram " + method + " failed (HTTP " + str(exc.code) + "). Check token and connectivity.") from None
+        except (OSError, ValueError, TypeError):
+            raise SetupError("Telegram " + method + " failed. Check outbound DNS, HTTPS and Telegram access.") from None
+
+    result = query("getMe")
+    if result.get("is_bot") is not True or type(result.get("id")) is not int or result["id"] <= 0:
+        raise SetupError("Telegram token does not identify a valid bot.")
+    if polling:
+        webhook = query("getWebhookInfo")
+        if not isinstance(webhook.get("url"), str):
+            raise SetupError("Telegram webhook status could not be verified.")
+        if webhook["url"]:
+            raise SetupError("Telegram webhook is configured. Resolve it separately or disable polling; no webhook was changed.")
+    print("Telegram bot token verified. Live polling still requires a /start test.")
+
+
 def install(pin, admin, mini, repo, username, telegram_id, password, token, polling, managed):
     fresh_paths(managed)
+    telegram_preflight(token, polling)
     os.umask(0o022)
     # Retain all partial files on failure. Stop only units started by this invocation.
     started = []
@@ -309,14 +347,15 @@ def install(pin, admin, mini, repo, username, telegram_id, password, token, poll
         for unit in ["hcm-go.service", "hcm-update.path"] + (["hcm-https.service"] if managed else []):
             enabled.append(unit)
             command("systemctl", "enable", "--now", unit)
-    except (SetupError, OSError, ValueError, KeyboardInterrupt):
+    except (SetupError, OSError, ValueError, KeyboardInterrupt) as exc:
         for unit in reversed(enabled):
             try: command("systemctl", "disable", unit)
             except SetupError: pass
         for unit in reversed(started):
             try: command("systemctl", "stop", unit)
             except SetupError: pass
-        raise SetupError("Installation stopped. Newly created files and databases are retained for inspection. Follow the recovery guide.") from None
+        reason = str(exc) if isinstance(exc, SetupError) else "Input, filesystem or system error."
+        raise SetupError("Installation stopped: " + reason + " Newly created files and databases are retained for inspection. Follow the recovery guide.") from None
 
 def main():
     p = argparse.ArgumentParser()
@@ -355,9 +394,11 @@ def main():
         print("Cancelled. No changes made.")
         return
     install(a.trusted_key_sha256.lower(), admin, mini, repo, username, telegram_id, password, token, polling, managed)
-    print("Installation and HTTPS health checks passed. Admin: https://" + admin)
+    print("VPS-side installation and HTTPS health checks passed. Admin: https://" + admin + "/console/")
+    print("Mini App: https://" + mini + "/mini/")
+    print("Verify both URLs from an independent network. Public access is not yet confirmed.")
     print("Save both encryption keys from /etc/hcm-go/service.env to your offline secret vault.")
-    print("Telegram polling is " + ("enabled." if polling else "disabled."))
+    print("Telegram polling is " + ("enabled; send /start to confirm." if polling else "disabled."))
     
 if __name__ == "__main__":
     try:
