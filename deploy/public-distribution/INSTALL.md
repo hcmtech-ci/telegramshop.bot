@@ -133,3 +133,7 @@ sudo sh install.sh --trusted-key-sha256 "$PIN"
 Review the installation prompts in a private terminal. Keep the downloaded
 directory until installation succeeds. Replace OWNER/REPO with the approved
 public distribution repository before executing these commands.
+
+## Next signed build: Telegram and external acceptance
+
+The source wizard verifies the bot token with Telegram getMe before creating files. If polling is requested, it also checks getWebhookInfo and rejects an active webhook without changing it. Token/network failure stops before installation; stop any other poller yourself. Never share a raw token. Check the Admin URL at /console/ and Mini App URL at /mini/ from an independent network, then send /start to the bot. VPS-side TLS checks alone do not prove outside access. Existing installations should use the public bootstrap --diagnose, not the fresh wizard. This source change requires a newly signed package before it can affect a released binary distribution.
