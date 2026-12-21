@@ -20,17 +20,17 @@ Have a Let’s Encrypt contact email, the bot token and public username, and the
 **From a checkout**, run this from the project root:
 
 ```bash
-sudo bash install.sh
+sudo bash install-python.sh
 ```
 
 **From an empty directory**, replace `PASTE_THE_REVIEWED_COMMIT_SHA` with the full 40-character SHA of a published commit that contains the streamed installer. Run this in Bash:
 
 ```bash
 revision=PASTE_THE_REVIEWED_COMMIT_SHA
-installer_url="https://raw.githubusercontent.com/hcmtech-ci/telegramshop.bot/$revision/install.sh"
+installer_url="https://raw.githubusercontent.com/hcmtech-ci/telegramshop.bot/$revision/install-python.sh"
 TELEGRAMSHOP_INSTALL_REVISION="$revision" bash <(
   curl -fsSL "$installer_url" ||
-    printf '\n%s\n' 'printf "Could not download install.sh. Check GitHub access and the commit SHA.\n" >&2; exit 1'
+    printf '\n%s\n' 'printf "Could not download install-python.sh. Check GitHub access and the commit SHA.\n" >&2; exit 1'
 )
 ```
 
@@ -72,7 +72,7 @@ Keep public DNS and TCP 80/443 in place for renewal. For manual proxy deployment
 ## Resume setup or verify an existing installation
 
 ```sh
-sudo bash install.sh
+sudo bash install-python.sh
 ```
 
 From an empty directory, rerun the same commit-pinned command above. Choose **3 · Resume Setup** when offered. A recognized partial install reuses the domain, bot settings, keys, and saved contact email. Enter the Owner password again if database setup did not complete. A recognized completed install goes straight to confirmation and verifies HTTPS and service status without replacing the code or databases. Use the separate deployment procedure for code updates.
@@ -86,7 +86,7 @@ If there is an unexpected existing path, a changed proxy or service configuratio
 ## Prepare a replacement VPS for backup restore
 
 ```sh
-sudo bash install.sh
+sudo bash install-python.sh
 ```
 
 From an empty directory, use the commit-pinned command above.
