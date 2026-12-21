@@ -1,5 +1,7 @@
 # HCM Manager
 
+**HCM Manager Go release:** use the [public signed Linux installer](https://github.com/hcmtech-ci/hcm-manager/blob/main/INSTALL.md). The root `install.sh` in this private development repository installs the legacy Python baseline, not the Go release. Never run both pollers with the same Telegram bot token. For an existing HCM installation, follow the public installer diagnostic guide rather than reinstalling.
+
 The signed installer includes the interactive `hcm` management CLI. See [installation](deploy/public-distribution/INSTALL.md), [CLI guide](deploy/public-distribution/CLI.md), and [publication steps](deploy/publication/INSTALL-AND-PUBLISH.md).
 
 # HCM VPN Management (development repository)
