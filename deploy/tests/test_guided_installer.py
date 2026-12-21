@@ -27,6 +27,33 @@ class GuidedTests(unittest.TestCase):
             self.assertEqual(setup.ask("token",lambda s:bool(setup.TOKEN.fullmatch(s)),secret=True),
                              "123456:abcdefghijklmnopqrstuv")
 
+    def test_telegram_preflight(self):
+        import io
+        token = "123456:" + "x" * 24
+        def response(result):
+            return io.BytesIO(json.dumps({"ok": True, "result": result}).encode())
+        for polling, webhook in ((False, ""), (True, ""), (True, "https://example.invalid/webhook")):
+            opener = MagicMock()
+            opener.open.side_effect = [response({"id": 123456, "is_bot": True}), response({"url": webhook})]
+            with patch.object(setup.urllib.request, "build_opener", return_value=opener):
+                if webhook:
+                    with self.assertRaisesRegex(setup.SetupError, "webhook is configured"):
+                        setup.telegram_preflight(token, polling)
+                else:
+                    setup.telegram_preflight(token, polling)
+            self.assertEqual(opener.open.call_count, 2 if polling else 1)
+
+    def test_telegram_preflight_invalid_and_network_errors_do_not_leak_token(self):
+        token = "123456:" + "x" * 24
+        for failure in (setup.urllib.error.HTTPError("https://api.telegram.org/bot" + token,401,"bad",{},None),
+                        OSError("secret URL contains " + token)):
+            opener = MagicMock()
+            opener.open.side_effect = failure
+            with patch.object(setup.urllib.request, "build_opener", return_value=opener):
+                with self.assertRaises(setup.SetupError) as caught:
+                    setup.telegram_preflight(token, True)
+            self.assertNotIn(token, str(caught.exception))
+
     def exercise(self,fail=False):
         with tempfile.TemporaryDirectory(dir=ROOT) as td:
             root=Path(td); base=root/"pkg";base.mkdir()
@@ -53,7 +80,7 @@ class GuidedTests(unittest.TestCase):
                 return original_env_bytes({k:v.replace(chr(92),"/") for k,v in values.items()})
             with patch.object(setup,"env_bytes",side_effect=portable_env),patch.multiple(setup,**paths),patch.object(setup,"fresh_paths"),\
                  patch.object(setup,"command",side_effect=command),patch.object(setup,"owner_dir",side_effect=directory),\
-                 patch.object(setup,"health") as health:
+                 patch.object(setup,"telegram_preflight"),patch.object(setup,"health") as health:
                 if fail:
                     with self.assertRaises(setup.SetupError):
                         setup.install(setup.PIN,"a.example","b.example","org/repo","owner","123","a"*20,"123456:"+"x"*24,False,False)
