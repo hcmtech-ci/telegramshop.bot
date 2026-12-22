@@ -86,13 +86,10 @@ window. See the deployment guide. No native update worker runs in containers.
 
 ## SSL certificates
 
-Use `hcm ssl` with the dedicated Caddy service. The menu provides automatic
-Caddy issuance and renewal, Cloudflare DNS-01 issuance and scheduled renewal,
-manual certificate and key paths, forced DNS-01 renewal, and certificate
-status. The menu stays open between actions. Choose Back to return to the
-management menu. Replace and verify an active certificate before revoking the old
-HCM Certbot lineage. For certificates managed externally, use the proxy or
-certificate provider to renew or revoke them.
-
-Use the standalone installer with `--ssl` on installations whose retained
-signed package does not contain the helper.
+Use `sudo hcm ssl` after the backend is running. Select acme.sh issuance
+for both configured hostnames. Choose standalone HTTP-01 or scoped Cloudflare
+DNS-01, or import a trusted pair.
+The proxy activates only after the chain, key and both HTTPS routes verify.
+Scheduled renewal uses the same acme.sh certificate and validates it before
+activation. Existing Certbot DNS-01 lineages remain usable for renewal and
+recovery. Managed HTTPS failures preserve the backend and database.

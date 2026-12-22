@@ -102,10 +102,6 @@ def preflight(managed):
     for tool in ("python3", "openssl", "systemctl", "systemd-analyze", "useradd", "runuser", "chown"):
         if not shutil.which(tool):
             raise SetupError("Missing prerequisite: " + tool)
-    if managed and not Path("/usr/bin/caddy").is_file():
-        raise SetupError("Install the distribution Caddy package first, or select an existing HTTPS proxy.")
-    if managed and not all(available(p) for p in (80, 443)):
-        raise SetupError("Ports 80/443 are occupied. Select an existing HTTPS proxy; no listeners were changed.")
     if not available(8099):
         raise SetupError("Loopback port 8099 is occupied. Resolve the conflict before installing.")
 
@@ -196,6 +192,8 @@ def caddyfile(admin, mini):
     }}
 }}
 """
+
+PENDING_CADDYFILE = "# HCM HTTPS pending. Activate a verified certificate with hcm ssl.\n"
 
 HTTPS_UNIT = """[Unit]
 Description=Dedicated HCM HTTPS ingress
@@ -339,24 +337,19 @@ def install(pin, admin, mini, repo, username, telegram_id, password, token, poll
         if managed:
             command("useradd", "--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", "hcm-https")
             owner_dir(HTTPS_DATA, "hcm-https", 0o700)
-            write_new(CONFIG / "Caddyfile", caddyfile(admin, mini), 0o644)
+            write_new(CONFIG / "Caddyfile", PENDING_CADDYFILE, 0o644)
             write_new(UNIT / "hcm-https.service", HTTPS_UNIT, 0o644)
-            command("/usr/bin/caddy", "validate", "--config", CONFIG / "Caddyfile", "--adapter", "caddyfile")
         command("systemd-analyze", "verify", UNIT / "hcm-go.service", UNIT / "hcm-update.service",
-                UNIT / "hcm-update.path", *([UNIT / "hcm-https.service"] if managed else []))
+                UNIT / "hcm-update.path")
         command("systemctl", "daemon-reload")
-        for unit in ["hcm-go.service"] + (["hcm-https.service"] if managed else []):
-            started.append(unit)
-            command("systemctl", "start", unit)
-        progress(80, "Services started, checking backend and HTTPS")
+        started.append("hcm-go.service")
+        command("systemctl", "start", "hcm-go.service")
+        progress(80, "Checking private backend on loopback")
         health("http://" + BIND + "/health", 30)
-        health("https://" + admin + "/health", 300)
-        # Mini host intentionally has no /health route. Check its real public entry point.
-        health("https://" + mini + "/mini/", 30)
-        for unit in ["hcm-go.service", "hcm-update.path"] + (["hcm-https.service"] if managed else []):
+        for unit in ["hcm-go.service", "hcm-update.path"]:
             enabled.append(unit)
             command("systemctl", "enable", "--now", unit)
-        progress(100, "Installation and health checks complete")
+        progress(100, "Backend installed and healthy. HTTPS setup is separate.")
     except (SetupError, OSError, ValueError, KeyboardInterrupt) as exc:
         for unit in reversed(enabled):
             try: command("systemctl", "disable", unit)
@@ -380,7 +373,7 @@ def main():
     if not sys.stdin.isatty():
         raise SetupError("Use a private interactive terminal; secret prompts cannot be piped.")
     preflight(False)
-    managed = yes("Use a dedicated Caddy HTTPS service on free ports 80/443")
+    managed = yes("Prepare an HCM-managed HTTPS proxy for later certificate setup")
     preflight(managed)
     fresh_paths(managed)
     admin = ask("Admin hostname (e.g. admin.example.com)", lambda s: bool(DOMAIN.fullmatch(s)))
@@ -394,21 +387,24 @@ def main():
             break
         print("Passwords did not match. Retry the password.", file=sys.stderr)
     token = ask("Dedicated Telegram bot token", lambda s: bool(TOKEN.fullmatch(s)), secret=True)
-    polling = yes("Enable Telegram polling now (only if this bot has no other consumer)")
+    polling = False
     if not managed:
         print("Configure your existing trusted HTTPS proxy for both hostnames to 127.0.0.1:8099.")
         print("Restrict the Mini App host to /mini, /mini/* and /api/mini/*; preserve Host and Origin.")
-        print("The installer will verify both public HTTPS endpoints before enabling startup.")
+        print("Configure and verify public HTTPS separately after backend installation.")
     print("Fresh installation only. No existing database will be replaced.")
     if not yes("Install HCM Manager on this host"):
         print("Cancelled. No changes made.")
         return
     install(a.trusted_key_sha256.lower(), admin, mini, repo, username, telegram_id, password, token, polling, managed)
-    print("VPS-side installation and HTTPS health checks passed. Admin: https://" + admin + "/console/")
+    print("Backend is running on 127.0.0.1:8099. Public HTTPS is pending.")
+    print("Admin URL after HTTPS setup: https://" + admin + "/console/")
     print("Owner username: " + username)
     print("Sign in with the password you entered during setup.")
     print("Mini App: https://" + mini + "/mini/")
-    print("Verify both URLs from an independent network. Public access is not yet confirmed.")
+    if managed:
+        print("Run sudo hcm ssl to issue or import certificates and activate HTTPS.")
+    print("Verify both URLs independently before enabling Telegram polling.")
     print("Save both encryption keys from /etc/hcm-go/service.env to your offline secret vault.")
     print("Telegram polling is " + ("enabled; send /start to confirm." if polling else "disabled."))
 

@@ -32,14 +32,16 @@ SERVICE = "hcm-https.service"
 CERTNAME = "hcm-domains"
 DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 CERTBOT = "/usr/bin/certbot"
+ACME_CLIENTS = (Path("/usr/local/bin/acme.sh"), Path("/root/.acme.sh/acme.sh"))
+PENDING_CADDYFILE = b"# HCM HTTPS pending. Activate a verified certificate with hcm ssl.\n"
 
 class Error(Exception):
     pass
 
-def run(args, timeout=60, *, check=True):
+def run(args, timeout=60, *, check=True, env=None):
     try:
         p = subprocess.run(list(map(str,args)), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=timeout, check=False, stdin=subprocess.DEVNULL)
+                           timeout=timeout, check=False, stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.TimeoutExpired):
         raise Error("Command unavailable or timed out: " + str(args[0])) from None
     if check and p.returncode:
@@ -91,12 +93,15 @@ def domains():
         raise Error("Admin and Mini App domains must differ")
     return tuple(result)
 
-def caddyfile(names, pair=None):
+def caddyfile(names, pair=None, explicit=False):
     admin, mini = names
     tls = "" if pair is None else f"    tls {pair}/fullchain.pem {pair}/privkey.pem\n"
-    return (f"{{\n    admin off\n}}\n{admin} {{\n{tls}    reverse_proxy 127.0.0.1:8099\n}}\n"
-            f"{mini} {{\n{tls}    @mini path /mini /mini/* /api/mini/*\n    handle @mini {{\n"
+    options = "    auto_https off\n" if explicit else ""
+    scheme = "https://" if explicit else ""
+    return (f"{{\n    admin off\n{options}}}\n{scheme}{admin} {{\n{tls}    reverse_proxy 127.0.0.1:8099\n}}\n"
+            f"{scheme}{mini} {{\n{tls}    @mini path /mini /mini/* /api/mini/*\n    handle @mini {{\n"
             "        reverse_proxy 127.0.0.1:8099\n    }\n    handle {\n        respond 404\n    }\n}\n").encode()
+
 
 def verify_managed():
     for p in (ARCHIVE, CONFIG): trusted(p, True)
@@ -125,18 +130,19 @@ def verify_managed():
 
 def current(names):
     raw=CADDY.read_bytes()
+    if raw == PENDING_CADDYFILE: return "pending", None
     if raw==caddyfile(names): return "auto",None
     state=SSL/"mode.json"
     if not state.exists(): raise Error("Unknown certificate configuration; refusing to replace custom Caddyfile")
     trusted(state)
     cfg=json.loads(state.read_text())
-    if cfg.get("mode") not in ("dns","manual") or cfg.get("domains")!=list(names):
+    if cfg.get("mode") not in ("dns","manual","acme") or cfg.get("domains")!=list(names):
         raise Error("Unknown certificate configuration; refusing to replace custom Caddyfile")
     name=cfg.get("pair","")
     if not re.fullmatch(r"pair-[a-f0-9]{24}",name): raise Error("Invalid certificate directory")
     pair=SSL/name
     trusted(pair, True)
-    if raw!=caddyfile(names,pair): raise Error("Custom Caddyfile; refusing to overwrite")
+    if raw!=caddyfile(names,pair,explicit=cfg.get("explicit") is True): raise Error("Custom Caddyfile; refusing to overwrite")
     return cfg["mode"],pair
 
 def init_ssl():
@@ -154,51 +160,6 @@ def prompt(label):
 
 def certbot_args():
     return [CERTBOT,"--config-dir",SSL/"acme","--work-dir",SSL/"work","--logs-dir",SSL/"logs","--non-interactive"]
-
-def prepare_certbot():
-    if not Path(CERTBOT).is_file() or run([CERTBOT,"plugins"],check=False).stdout.find(b"dns-cloudflare")==-1:
-        if not prompt("Install Certbot and its Cloudflare DNS plugin from the OS repository?"):
-            raise Error("Cancelled")
-        run(["apt-get","update"],timeout=300)
-        run(["apt-get","install","-y","certbot","python3-certbot-dns-cloudflare"],timeout=600)
-    if run([CERTBOT,"plugins"]).stdout.find(b"dns-cloudflare")==-1: raise Error("DNS plugin unavailable")
-    for name in ("acme","work","logs"):
-        p=SSL/name
-        if not p.exists(): p.mkdir(mode=0o700)
-        trusted(p,True)
-        if p.stat().st_mode & 0o077: raise Error("ACME directory must be private")
-
-def dns_issue(names):
-    prepare_certbot()
-    credentials=SSL/"cloudflare.ini"
-    if credentials.exists() or credentials.is_symlink(): trusted(credentials)
-    if credentials.exists() and credentials.stat().st_mode & 0o077: raise Error("Unsafe Cloudflare credentials permissions")
-    old_credentials=credentials.read_bytes() if credentials.exists() else None
-    replacement=None
-    if old_credentials is None or prompt("Replace existing restricted Cloudflare API token?"):
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            try:
-                token=getpass.getpass("Cloudflare API token (DNS Edit for your zone only): ").strip()
-            except getpass.GetPassWarning:
-                raise Error("A private terminal is required for the DNS token.") from None
-        if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}",token): raise Error("Invalid token format")
-        replacement=("dns_cloudflare_api_token = "+token+"\n").encode()
-    email=input("ACME account email: ").strip()
-    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email) or email.startswith("-"):
-        raise Error("A valid contact email is required")
-    print("Requesting DNS-01 certificate; this may take several minutes.",flush=True)
-    try:
-        if replacement is not None: atomic(credentials,replacement)
-        run(certbot_args()+["certonly","--dns-cloudflare","--dns-cloudflare-credentials",credentials,
-                           "--dns-cloudflare-propagation-seconds","90","--agree-tos","--email",email,
-                           "--cert-name",CERTNAME,"--keep-until-expiring","-d",names[0],"-d",names[1]],timeout=600)
-        return lineage()
-    except (Exception, KeyboardInterrupt):
-        if replacement is not None:
-            if old_credentials is None: credentials.unlink(missing_ok=True)
-            else: atomic(credentials,old_credentials)
-        raise
 
 def lineage():
     p=SSL/"acme"/"live"/CERTNAME
@@ -257,7 +218,10 @@ def activate(names, mode, pair, after_verify=None):
     if state.exists() or state.is_symlink(): trusted(state)
     oldmode=state.read_bytes() if state.exists() else None
     was_active=run(["systemctl","is-active","--quiet",SERVICE],check=False).returncode==0
-    new=caddyfile(names,pair)
+    explicit = mode in ("acme", "manual")
+    new=caddyfile(names,pair,explicit=explicit)
+    enable_https = explicit and run(["systemctl", "is-enabled", SERVICE], check=False).stdout.decode().strip() == "disabled"
+    enabled_here = False
     draft=SSL/"Caddyfile.candidate"
     atomic(draft,new,0o644)
     try:
@@ -268,11 +232,14 @@ def activate(names, mode, pair, after_verify=None):
     try:
         atomic(CADDY,new,0o644)
         if mode!="auto":
-            atomic(SSL/"mode.json",json.dumps({"mode":mode,"domains":list(names),"pair":pair.name}).encode())
+            atomic(SSL/"mode.json",json.dumps({"mode":mode,"domains":list(names),"pair":pair.name, "explicit":explicit}).encode())
         else:
             state.unlink(missing_ok=True)
         run(["systemctl","restart",SERVICE])
         wait_https(names,mode)
+        if enable_https:
+            enabled_here = True
+            run(["systemctl", "enable", SERVICE])
         if after_verify is not None:
             after_verify()
     except (Exception, KeyboardInterrupt) as exc:
@@ -283,6 +250,8 @@ def activate(names, mode, pair, after_verify=None):
         except (Exception, KeyboardInterrupt):
             raise Error("HTTPS rollback could not restore configuration; inspect HCM files locally.") from None
         try:
+            if enabled_here:
+                run(["systemctl", "disable", SERVICE])
             restored=run(["systemctl","restart" if was_active else "stop",SERVICE],check=False)
         except Error:
             raise Error("Prior Caddyfile restored, but HTTPS service rollback failed; inspect systemd.") from None
@@ -293,7 +262,7 @@ def activate(names, mode, pair, after_verify=None):
     finally:
         draft.unlink(missing_ok=True)
     print("Local certificate and HTTPS routes verified.")
-    print("Verify HTTPS from a separate network; DNS-01 does not repair public port 443.")
+    print("Verify both HTTPS hostnames from a separate network.")
 
 RENEW_SERVICE=b"""[Unit]
 Description=Renew HCM DNS-01 TLS certificate
@@ -349,9 +318,112 @@ def disable_timer():
         if p.read_bytes()!=RENEW_TIMER: raise Error("Unknown renewal timer")
         change_timer(False)
 
+def acme_paths():
+    home = SSL / "acme-sh"
+    for path in (home, home / "certs"):
+        path.mkdir(mode=0o700, exist_ok=True)
+        trusted(path, True)
+        if path.stat().st_mode & 0o077:
+            raise Error("acme.sh state must be private.")
+    return home, home / "certs"
+
+
+def acme_command(action, *parameters, allow_skip=False, cloudflare_token=None):
+    client = next((path for path in ACME_CLIENTS if path.is_file()), None)
+    if client is None:
+        raise Error("Install a trusted acme.sh client and socat, then retry hcm ssl.")
+    trusted(client)
+    home, certificates = acme_paths()
+    env = {"HOME": str(home), "PATH": "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+    if cloudflare_token is not None:
+        plugin = client.parent / "dnsapi/dns_cf.sh"
+        if not plugin.is_file():
+            raise Error("The trusted acme.sh installation needs its Cloudflare dns_cf plugin.")
+        trusted(plugin)
+        env["CF_Token"] = cloudflare_token
+    result = run([client, "--home", client.parent, "--config-home", home,
+                  "--cert-home", certificates, "--log", home / "acme.log", action, *parameters], timeout=600, check=False, env=env)
+    if result.returncode != 0 and not (allow_skip and result.returncode == 2):
+        raise Error("acme.sh " + action + " failed (exit " + str(result.returncode) +
+                    "). Inspect the private log at " + str(home / "acme.log") +
+                    ". Check DNS and the selected challenge prerequisites. HCM remains installed.")
+    return result
+
+
+def acme_snapshot(names, active=None):
+    home, _ = acme_paths()
+    cert, key = home / "fullchain.pem", home / "privkey.pem"
+    for path in (cert, key):
+        if path.exists() or path.is_symlink():
+            trusted(path)
+        atomic(path, b"")
+    acme_command("--install-cert", "--ecc", "-d", names[0],
+                 "--fullchain-file", cert, "--key-file", key, "--reloadcmd", "")
+    if active and all(path.read_bytes() == (active / path.name).read_bytes() for path in (cert, key)):
+        return None
+    return stage_pair(names, cert, key)
+
+
+def read_cloudflare_token():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            token = getpass.getpass("Scoped Cloudflare DNS API token: ").strip()
+        except getpass.GetPassWarning:
+            raise Error("Use a private terminal for the DNS token.") from None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", token):
+        raise Error("Invalid Cloudflare token format.")
+    return token
+
+
+def issue_acme(names, challenge="http"):
+    require_backend()
+    if not Path("/usr/bin/caddy").is_file():
+        raise Error("Install Caddy as a certificate-only proxy before activating HTTPS.")
+    token = None
+    if challenge == "http":
+        if shutil.which("socat") is None:
+            raise Error("Install socat before using the standalone ACME challenge.")
+        options = ["--standalone", "--httpport", "80"]
+    elif challenge == "dns":
+        options = ["--dns", "dns_cf"]
+        token = read_cloudflare_token()
+    else:
+        raise Error("Unknown ACME challenge.")
+    acme_command("--issue", "--server", "letsencrypt", *options,
+                 "--keylength", "ec-256", "-d", names[0], "-d", names[1],
+                 allow_skip=True, cloudflare_token=token)
+    activate(names, "acme", acme_snapshot(names), after_verify=install_timer)
+
+
+def choose_acme_challenge(names):
+    print("1. Standalone HTTP-01 (public TCP 80)")
+    print("2. Cloudflare DNS-01 (no inbound TCP 80 needed)")
+    print("0. Back")
+    choice = input("Select ACME challenge: ").strip()
+    if choice == "0":
+        return
+    if choice not in ("1", "2"):
+        raise Error("Choose a listed ACME challenge.")
+    if prompt("Issue and activate an acme.sh certificate for both HCM hostnames?"):
+        issue_acme(names, challenge="http" if choice == "1" else "dns")
+
+
 def renew(names, force=False):
     mode,pair=current(names)
-    if mode!="dns": print("DNS-01 renewal not active.");return
+    if mode == "acme":
+        require_backend()
+        options = ["--force"] if force else []
+        acme_command("--renew", "--ecc", "-d", names[0], *options, allow_skip=True)
+        staged = acme_snapshot(names, active=pair)
+        if staged is None:
+            print("The active acme.sh certificate already matches the saved certificate.")
+        else:
+            activate(names, "acme", staged)
+        return
+    if mode != "dns":
+        print("Managed certificate renewal is not active.")
+        return
     require_backend()
     options = ["--force-renewal"] if force else []
     run(certbot_args()+["renew","--cert-name",CERTNAME]+options,timeout=600)
@@ -385,6 +457,9 @@ def status(names):
     mode,pair=current(names)
     print("SSL mode:",mode)
     print("Domains:",", ".join(names))
+    if mode == "pending":
+        print("Public HTTPS is pending. Run hcm ssl to issue or import a certificate.")
+        return
     print("Caddy:",run(["systemctl","is-active",SERVICE],check=False).stdout.decode().strip())
     if pair:
         print("Certificate:", pair / "fullchain.pem")
@@ -416,38 +491,61 @@ def locked_configuration():
 
 
 SSL_MENU = """HCM SSL certificate management
-1. Automatic Caddy SSL
-2. Cloudflare DNS-01
-3. Import trusted certificate
-4. Force renew DNS-01 certificate
+1. Issue certificate with acme.sh
+2. Renew an existing legacy DNS-01 certificate
+3. Select or import certificate
+4. Force renew active managed certificate
 5. Check SSL status
 6. Revoke inactive DNS-01 certificate
 0. Back"""
 
 
+def select_certificate(names):
+    cert, key = lineage()
+    available = cert.is_file() and key.is_file()
+    print("1. Use existing HCM DNS-01 certificate" + ("" if available else " (unavailable)"))
+    print("2. Enter certificate and key paths")
+    print("0. Back")
+    choice = input("Select certificate source: ").strip()
+    if choice == "0":
+        return
+    if choice == "1":
+        if not available:
+            raise Error("No HCM DNS-01 certificate is available. Issue one first.")
+        mode, configure_timer = "dns", install_timer
+    elif choice == "2":
+        cert = input("Full certificate chain path: ").strip()
+        key = input("Private key path: ").strip()
+        mode, configure_timer = "manual", disable_timer
+    else:
+        raise Error("Choose a listed certificate source.")
+    if not prompt("Apply this certificate to both HCM hostnames?"):
+        return
+    require_backend()
+    activate(names, mode, stage_pair(names, cert, key), after_verify=configure_timer)
+
+
 def run_choice(choice, names):
     mode, _ = current(names)
+    print("Admin hostname:", names[0])
+    print("Mini App hostname:", names[1])
     if choice == "5":
         status(names)
     elif choice == "4":
-        if mode != "dns":
-            raise Error("Forced renewal is available for the active HCM DNS-01 certificate.")
-        if prompt("Force renewal of the HCM DNS-01 certificate?"):
-            require_backend()
+        if mode not in ("dns", "acme"):
+            raise Error("Forced renewal requires an active HCM-managed certificate.")
+        if prompt("Force renewal of the active HCM certificate?"):
             renew(names, force=True)
     elif choice == "6":
         revoke_inactive_dns(names)
-    elif prompt("Change only HCM HTTPS configuration?"):
-        require_backend()
-        if choice == "1":
-            activate(names, "auto", None, after_verify=disable_timer)
-        elif choice == "2":
-            cert, key = dns_issue(names)
-            activate(names, "dns", stage_pair(names, cert, key), after_verify=install_timer)
-        else:
-            cert = input("Full certificate chain path: ").strip()
-            key = input("Private key path: ").strip()
-            activate(names, "manual", stage_pair(names, cert, key), after_verify=disable_timer)
+    elif choice == "3":
+        select_certificate(names)
+    elif choice == "2":
+        if mode != "dns":
+            raise Error("Legacy DNS-01 renewal requires an active Certbot certificate.")
+        renew(names)
+    elif choice == "1":
+        choose_acme_challenge(names)
 
 
 def interactive_menu():

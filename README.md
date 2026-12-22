@@ -131,4 +131,4 @@ The current E+11 working tree introduces shop schema v24 and an administrative O
 
 This README describes the development repository, not a production release promise.
 
-**Managed HTTPS recovery:** run the root installer with `--ssl` for automatic Caddy SSL, Cloudflare DNS-01, certificate import, renewal and status. See [INSTALL.md](INSTALL.md). Existing data is not reinstalled.
+**Managed HTTPS recovery:** run `hcm ssl` to issue with acme.sh or import a trusted certificate after private backend setup. The installer’s `--ssl` option opens the same command. See [INSTALL.md](INSTALL.md). Existing data is not reinstalled.
