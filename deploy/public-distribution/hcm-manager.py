@@ -373,7 +373,8 @@ def domain():
     old_origins = [cfg.get(key, "") for key in ("ADMIN_WEB_ORIGIN", "MINI_APP_ORIGIN")]
     if any(not value.startswith("https://") or not DOMAIN.fullmatch(value[8:]) for value in old_origins):
         raise Error("Configured HTTPS origins require manual review.")
-    if old_caddy != setup.caddyfile(*(value[8:] for value in old_origins)).encode():
+    pending = old_caddy == getattr(setup, "PENDING_CADDYFILE", "").encode()
+    if not pending and old_caddy != setup.caddyfile(*(value[8:] for value in old_origins)).encode():
         raise Error("Custom or imported certificate configuration detected. Use hcm ssl to switch to automatic Caddy before changing domains.")
     admin=input("New Admin hostname: ").strip().lower()
     mini=input("New Mini App hostname: ").strip().lower()
@@ -383,31 +384,37 @@ def domain():
     helper = load_ssl_helper()
     try:
         with helper.locked_configuration():
-            apply_domain(setup, caddy, cfg, old_env, old_caddy, admin, mini)
+            apply_domain(setup, caddy, cfg, old_env, old_caddy, admin, mini, pending=pending)
     except helper.Error as exc:
         raise Error(str(exc)) from None
 
 
-def apply_domain(setup, caddy, cfg, old_env, old_caddy, admin, mini):
+def apply_domain(setup, caddy, cfg, old_env, old_caddy, admin, mini, pending=False):
     if caddy.read_bytes() != old_caddy or ENV.read_bytes() != old_env:
         raise Error("HTTPS configuration changed while awaiting confirmation. Retry after inspection.")
     saved=CONFIG/("domain-backup-"+str(time.time_ns()))
     saved.mkdir(mode=0o700)
     (saved/"service.env").write_bytes(old_env);(saved/"service.env").chmod(0o600)
     (saved/"Caddyfile").write_bytes(old_caddy);(saved/"Caddyfile").chmod(0o600)
+    services = ["hcm-go.service"] if pending else ["hcm-go.service", "hcm-https.service"]
     try:
         cfg["ADMIN_WEB_ORIGIN"]="https://"+admin;cfg["MINI_APP_ORIGIN"]="https://"+mini
         save_config(cfg)
-        replace_file(caddy,setup.caddyfile(admin,mini).encode(),0o644)
-        run("/usr/bin/caddy","validate","--config",caddy,"--adapter","caddyfile")
-        run("systemctl","restart","hcm-go.service","hcm-https.service")
-        setup.health("https://"+admin+"/health",300)
-        setup.health("https://"+mini+"/mini/",60)
+        if not pending:
+            replace_file(caddy,setup.caddyfile(admin,mini).encode(),0o644)
+            run("/usr/bin/caddy","validate","--config",caddy,"--adapter","caddyfile")
+        run("systemctl", "restart", *services)
+        if pending:
+            setup.health("http://127.0.0.1:8099/health", 30)
+        else:
+            setup.health("https://"+admin+"/health",300)
+            setup.health("https://"+mini+"/mini/",60)
     except (Exception, KeyboardInterrupt):
         replace_file(ENV,old_env,0o600);replace_file(caddy,old_caddy,0o644)
-        run("systemctl","restart","hcm-go.service","hcm-https.service")
+        run("systemctl", "restart", *services)
         raise Error("HTTPS change failed; previous configuration restored. Check service health.") from None
-    say("HTTPS configuration verified. Previous configuration retained at "+str(saved),"32")
+    message = "Origins updated. Run hcm ssl to configure HTTPS." if pending else "HTTPS configuration verified."
+    say(message + " Previous configuration retained at " + str(saved), "32")
 
 
 def verified_ssl_source():

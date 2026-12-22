@@ -92,12 +92,6 @@ class Tests(unittest.TestCase):
             return Mock(stdout=b"a" if args[1]=="x509" else b"b",returncode=0)
         with patch.object(m,"atomic",side_effect=self.write),patch.object(m,"run",side_effect=run),patch.object(m.os,"chown"),patch.object(m.grp,"getgrnam",return_value=Mock(gr_gid=1000)):
             with self.assertRaisesRegex(m.Error,"do not match"):m.stage_pair(NAMES,cert,key)
-    def test_dns_token_not_in_argv(self):
-        with patch.object(m,"prepare_certbot"),patch.object(m,"atomic",side_effect=self.write),patch.object(m.getpass,"getpass",return_value="x"*40),patch("builtins.input",return_value="ops@example.test"),patch.object(m,"run") as run:
-            m.dns_issue(NAMES)
-        self.assertNotIn("x"*40,str(run.call_args))
-        self.assertIn("x"*40,(self.ssl/"cloudflare.ini").read_text())
-
     def test_auto_requires_https_and_restores_manual(self):
         state=self.ssl/"mode.json"
         state.write_text(json.dumps(dict(mode="manual",pair=self.pair.name,domains=list(NAMES))))
@@ -157,14 +151,6 @@ class Tests(unittest.TestCase):
         with patch.object(m,"run",return_value=Mock(returncode=7,stdout=b"000")):
             with self.assertRaisesRegex(m.Error,"backend is not healthy"):m.require_backend()
 
-    def test_credentials_restored_when_certbot_fails(self):
-        creds=self.ssl/"cloudflare.ini"
-        creds.write_bytes(b"dns_cloudflare_api_token = old-token\n")
-        creds.chmod(0o600)
-        with patch.object(m,"prepare_certbot"),patch.object(m,"atomic",side_effect=self.write),patch.object(m,"prompt",return_value=True),patch.object(m.getpass,"getpass",return_value="x"*40),patch("builtins.input",return_value="ops@example.test"),patch.object(m,"run",side_effect=m.Error("certbot failed")):
-            with self.assertRaisesRegex(m.Error,"certbot failed"):m.dns_issue(NAMES)
-        self.assertEqual(creds.read_bytes(),b"dns_cloudflare_api_token = old-token\n")
-
     def test_timer_partial_failure_restores_prior_state(self):
         calls=[]
         def command(args,**kwargs):
@@ -192,6 +178,50 @@ class Tests(unittest.TestCase):
             response="\n".join(k+"="+v for k,v in props.items()).encode()
             with self.subTest(extra=extra),patch.multiple(m,ARCHIVE=archive,CONFIG=self.ssl,UNIT=unit,UNIT_DIR=self.ssl,PIN=hashlib.sha256(key).hexdigest()),patch.object(m,"run",return_value=Mock(stdout=response,returncode=0)):
                 with self.assertRaisesRegex(m.Error,"Effective HTTPS service differs"):m.verify_managed()
+
+    def test_pending_listens_only_after_verified_certificate(self):
+        self.caddy.write_bytes(m.PENDING_CADDYFILE)
+        self.assertEqual(m.current(NAMES), ("pending", None))
+        explicit = m.caddyfile(NAMES, self.pair, explicit=True).decode()
+        self.assertIn("auto_https off", explicit)
+        for name in NAMES:
+            self.assertIn("https://" + name, explicit)
+        self.assertIn("respond 404", explicit)
+
+    def test_acme_failure_preserves_backend_and_pending_ingress(self):
+        self.caddy.write_bytes(m.PENDING_CADDYFILE)
+        with patch.object(m, "require_backend"), patch.object(m.shutil, "which", return_value="/usr/bin/socat"), \
+             patch.object(m.Path, "is_file", return_value=True), \
+             patch.object(m, "acme_command", side_effect=m.Error("challenge failed")), \
+             patch.object(m, "activate") as activate, patch.object(m, "run") as system:
+            with self.assertRaisesRegex(m.Error, "challenge failed"):
+                m.issue_acme(NAMES)
+        activate.assert_not_called()
+        system.assert_not_called()
+        self.assertEqual(self.caddy.read_bytes(), m.PENDING_CADDYFILE)
+
+    def test_dns_acme_keeps_token_out_of_arguments(self):
+        client = self.ssl / "acme.sh"
+        client.touch()
+        (self.ssl / "dnsapi").mkdir()
+        (self.ssl / "dnsapi/dns_cf.sh").touch()
+        token = "synthetic-cloudflare-token"
+        with patch.multiple(m, ACME_CLIENTS=(client,)), \
+             patch.object(m, "acme_paths", return_value=(self.ssl, self.ssl)), \
+             patch.object(m, "run", return_value=Mock(returncode=0)) as runner:
+            m.acme_command("--issue", "--dns", "dns_cf", cloudflare_token=token)
+        args = runner.call_args.args[0]
+        self.assertNotIn(token, args)
+        self.assertEqual(runner.call_args.kwargs["env"]["CF_Token"], token)
+
+    def test_acme_renewal_retries_deploy_even_when_ca_skips(self):
+        with patch.object(m, "current", return_value=("acme", self.pair)), patch.object(m, "require_backend"), \
+             patch.object(m, "acme_command", return_value=Mock(returncode=2)), \
+             patch.object(m, "acme_snapshot", return_value=self.ssl / "next") as snapshot, \
+             patch.object(m, "activate") as activate:
+            m.renew(NAMES)
+        snapshot.assert_called_once_with(NAMES, active=self.pair)
+        activate.assert_called_once_with(NAMES, "acme", self.ssl / "next")
 
     def test_status_returns_failure_on_unhealthy_https(self):
         with patch.object(m,"run",return_value=Mock(stdout=b"active",returncode=0)),patch.object(m,"local_https",side_effect=m.Error("fixture")):

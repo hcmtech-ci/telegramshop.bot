@@ -54,7 +54,7 @@ class GuidedTests(unittest.TestCase):
                     setup.telegram_preflight(token, True)
             self.assertNotIn(token, str(caught.exception))
 
-    def exercise(self,fail=False):
+    def exercise(self,fail=False,managed=False):
         with tempfile.TemporaryDirectory(dir=ROOT) as td:
             root=Path(td); base=root/"pkg";base.mkdir()
             (base/"manifest.sig").write_bytes(b"fixture")
@@ -64,7 +64,7 @@ class GuidedTests(unittest.TestCase):
             (base/"manifest.json").write_text(json.dumps({"version":"v1.0.0_hcm","files":{n:"0"*64 for n in names}}))
             paths={"BASE":base,"CONFIG":root/"etc/config","DATA":root/"var/data","QUEUE":root/"var/queue",
                 "STATUS":root/"var/status","BACKUPS":root/"var/backups","UNIT":root/"units",
-                "LIB":root/"lib","RELEASE":root/"release","CLI":root/"bin/hcm"}
+                "LIB":root/"lib","RELEASE":root/"release","CLI":root/"bin/hcm", "HTTPS_DATA":root/"var/https"}
             (root/"etc").mkdir()
             calls=[]
             def command(*args,**kw):
@@ -83,16 +83,20 @@ class GuidedTests(unittest.TestCase):
                  patch.object(setup,"telegram_preflight"),patch.object(setup,"health") as health:
                 if fail:
                     with self.assertRaises(setup.SetupError):
-                        setup.install(setup.PIN,"a.example","b.example","org/repo","owner","123","a"*20,"123456:"+"x"*24,False,False)
+                        setup.install(setup.PIN,"a.example","b.example","org/repo","owner","123","a"*20,"123456:"+"x"*24,False,managed)
                     self.assertTrue(any(a[:2]==["systemctl","stop"] for a,_ in calls))
                     self.assertTrue((paths["CONFIG"]/"service.env").exists())
                 else:
-                    setup.install(setup.PIN,"a.example","b.example","org/repo","owner","123","a"*20,"123456:"+"x"*24,False,False)
+                    setup.install(setup.PIN,"a.example","b.example","org/repo","owner","123","a"*20,"123456:"+"x"*24,False,managed)
                     cfg=(paths["CONFIG"]/"service.env").read_text()
                     self.assertIn("GO_ENABLE_TELEGRAM_BOT=0",cfg)
                     self.assertIn("FERNET_KEY=",cfg)
                     self.assertTrue(paths["CLI"].exists())
-                    self.assertEqual(health.call_count,3)
+                    health.assert_called_once_with("http://127.0.0.1:8099/health", 30)
+                    self.assertFalse(any("hcm-https.service" in a for a,_ in calls))
+                    if managed:
+                        self.assertEqual((paths["CONFIG"] / "Caddyfile").read_text(), setup.PENDING_CADDYFILE)
+                        self.assertTrue((paths["UNIT"] / "hcm-https.service").is_file())
                     bootstrap=next(kw for a,kw in calls if "init-databases" in a)
                     self.assertNotIn("a"*20," ".join(next(a for a,_ in calls if "init-databases" in a)))
                     self.assertEqual(bootstrap["data"],b"a"*20+b"\n"+b"a"*20+b"\n")
@@ -100,6 +104,7 @@ class GuidedTests(unittest.TestCase):
             os.umask(0o022)
     def test_install(self): self.exercise()
     def test_failure_preserves_state(self): self.exercise(True)
+    def test_managed_install_leaves_tls_pending(self): self.exercise(managed=True)
     def test_exclusive_write(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as td:
             p=Path(td)/"file";setup.write_new(p,b"first")
@@ -258,6 +263,46 @@ class WorkflowTests(unittest.TestCase):
             run.assert_not_called()
 
 class SSLMenuTests(unittest.TestCase):
+    def test_certificate_selection_reuses_existing_dns_lineage(self):
+        ssl = load("hcm_ssl_selection", "deploy/hcm-ssl.py")
+        names = ("admin.example.test", "mini.example.test")
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            cert, key = Path(folder) / "cert.pem", Path(folder) / "key.pem"
+            cert.touch()
+            key.touch()
+            with patch.object(ssl, "lineage", return_value=(cert, key)), \
+                 patch.object(ssl, "require_backend"), patch.object(ssl, "prompt", return_value=True), \
+                 patch.object(ssl, "stage_pair", return_value=Path(folder)) as stage, \
+                 patch.object(ssl, "activate") as activate, patch.object(ssl, "acme_command") as issue, \
+                 patch("builtins.input", return_value="1"):
+                ssl.select_certificate(names)
+            stage.assert_called_once_with(names, cert, key)
+            activate.assert_called_once_with(names, "dns", Path(folder), after_verify=ssl.install_timer)
+            issue.assert_not_called()
+
+    def test_certificate_selection_imports_manual_paths_after_confirmation(self):
+        ssl = load("hcm_ssl_selection", "deploy/hcm-ssl.py")
+        names = ("admin.example.test", "mini.example.test")
+        with patch.object(ssl, "lineage", return_value=(Path("missing-cert"), Path("missing-key"))), \
+             patch.object(ssl, "require_backend"), patch.object(ssl, "prompt", return_value=True), \
+             patch.object(ssl, "stage_pair", return_value=Path("staging")) as stage, \
+             patch.object(ssl, "activate") as activate, \
+             patch("builtins.input", side_effect=["2", "/fixture/cert.pem", "/fixture/key.pem"]):
+            ssl.select_certificate(names)
+        stage.assert_called_once_with(names, "/fixture/cert.pem", "/fixture/key.pem")
+        activate.assert_called_once_with(names, "manual", Path("staging"), after_verify=ssl.disable_timer)
+
+    def test_certificate_selection_refuses_missing_managed_files(self):
+        ssl = load("hcm_ssl_selection", "deploy/hcm-ssl.py")
+        names = ("admin.example.test", "mini.example.test")
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            root = Path(folder)
+            with patch.object(ssl, "lineage", return_value=(root / "missing-cert", root / "missing-key")), \
+                 patch.object(ssl, "stage_pair") as stage, patch("builtins.input", return_value="1"):
+                with self.assertRaisesRegex(ssl.Error, "Issue one first"):
+                    ssl.select_certificate(names)
+                stage.assert_not_called()
+
     def test_interactive_menu_releases_lock_and_returns_after_error(self):
         from contextlib import contextmanager
 

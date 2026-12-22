@@ -9,19 +9,19 @@ sudo apt-get update
 sudo apt-get install python3 openssl passwd util-linux systemd
 ~~~
 
-For the optional dedicated HTTPS ingress, install the distribution's Caddy
-package first. Check whether its default service has already claimed ports 80
-or 443. The wizard refuses occupied ports and never stops other services.
-Alternatively use an existing trusted HTTPS reverse proxy on the same host.
-Do not change a shared proxy or firewall without its operator's approval.
+The installer starts the private backend without configuring a public
+listener. Set up managed HTTPS separately with `sudo hcm ssl`, or provision
+an external HTTPS reverse proxy. For managed HTTPS, install trusted Caddy,
+socat, and [acme.sh](https://github.com/acmesh-official/acme.sh). HCM uses
+a root-owned client at /usr/local/bin/acme.sh or /root/.acme.sh/acme.sh.
 
-Prepare separate public DNS names for Admin and Mini App. For Caddy, both names
-must resolve to this host and inbound TCP 80/443 must be permitted by your
-provider. The wizard does not change firewall rules. For an existing local
-proxy, configure both names to proxy to 127.0.0.1:8099 with the original Host and
-Origin. Restrict the Mini App hostname to /mini, /mini/* and /api/mini/*.
-Overwrite forwarded client IP headers at the trusted proxy. Configure valid
-public TLS certificates and preserve the Admin origin. Never expose port 8099.
+Prepare separate public Admin and Mini App DNS names. The standalone challenge
+uses TCP 80, which must be free and reachable when issuing or renewing. The
+Cloudflare DNS-01 option can issue without inbound TCP 80 using a scoped DNS token.
+The dedicated proxy serves HTTPS only on TCP 443. Never expose loopback
+port 8099 or stop unrelated services to claim a port. An external proxy
+must preserve Host and Origin and restrict the Mini App host to /mini,
+ /mini/* and /api/mini/*.
 
 ## Verify before execution
 
@@ -57,8 +57,7 @@ The production fingerprint for this release is
 Confirm it independently before use. The wizard asks for both hostnames,
 public GitHub release repository, Owner username, numeric Telegram ID,
 password and bot token. Password and token entry are hidden. The Owner
-password must have at least 15 characters. Telegram polling is off unless
-explicitly enabled. Ensure no other consumer or webhook uses the bot. The wizard
+password must have at least 15 characters. Telegram polling starts disabled. Enable it only after verifying HTTPS and confirming the staging bot has no other consumer or webhook. The wizard
 asks for Yes/No confirmation and reports progress from 0% through verified
 completion at 100%. It prints the Admin login URL and Owner username. Use the
 password you entered privately during setup.
@@ -66,16 +65,16 @@ password you entered privately during setup.
 After confirmation, the wizard creates dedicated accounts and directories,
 initializes both databases, creates independent encryption and backup keys,
 creates an initial encrypted coordinated backup, installs systemd units and
-the signed update worker, and checks loopback and public HTTPS health before
-enabling startup. It installs the hcm command. A managed Caddy service is
-optional. Verify the Owner login and take both encryption keys from the
+the signed update worker, and checks loopback before enabling backend startup.
+It installs the hcm command. The optional Caddy unit stays stopped until
+certificate activation passes both HTTPS health checks. Verify the Owner login and take both encryption keys from the
 protected /etc/hcm-go/service.env into an offline vault using a trusted local
 secret-management process. Never paste them into chat or shell history.
 
 ## Existing or interrupted installation
 
 The wizard refuses existing paths, accounts and units. It never replaces a
-database. On failure it stops services it started and retains all files,
+database. On a backend installation failure it stops services it started and retains all files,
 including partial databases and encrypted backups. Inspect the exact paths and
 systemd state as root. Do not rerun over the partial installation or delete
 markers. Preserve /etc/hcm-go, /var/lib/hcm-go, /var/lib/hcm-update-backups,
@@ -100,7 +99,7 @@ Linux amd64 or arm64, Python 3 and OpenSSL are installed.
 set -eu
 PUBLIC_REPO='OWNER/REPO'
 PIN='3ebc0c418e34b99bb895e7090b01fc019f3031d2761977a9457110f1e1d7415c'
-VERSION='v1.0.1_hcm'
+VERSION='v1.0.2_hcm'
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;
@@ -139,4 +138,8 @@ public distribution repository before executing these commands.
 
 ## Next signed build: Telegram and external acceptance
 
-The source wizard verifies the bot token with Telegram getMe before creating files. If polling is requested, it also checks getWebhookInfo and rejects an active webhook without changing it. Token/network failure stops before installation; stop any other poller yourself. Never share a raw token. Check the Admin URL at /console/ and Mini App URL at /mini/ from an independent network, then send /start to the bot. VPS-side TLS checks alone do not prove outside access. Existing installations should use the public bootstrap --diagnose, not the fresh wizard. This source change requires a newly signed package before it can affect a released binary distribution.
+The wizard validates the bot token before creating files. HTTPS issuance
+uses a separate command and never rolls back a healthy backend. Review
+the private ACME log if issuance fails and retry `sudo hcm ssl`. Keep the
+database and configuration and avoid reinstalling. Verify Admin and Mini App
+from another network before enabling the test bot.

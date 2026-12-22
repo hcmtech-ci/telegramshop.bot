@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.2_hcm
+
+- Completed private backend installation before HTTPS setup.
+- Added standalone acme.sh issuance and scheduled renewal with certificate-only HTTPS ingress.
+- Preserved the running backend and database on certificate failure.
+
 ## v1.0.1_hcm
 
 - Added the signed HCM SSL management menu, DNS-01 renewal and revocation.
