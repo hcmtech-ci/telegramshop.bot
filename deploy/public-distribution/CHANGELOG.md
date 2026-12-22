@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.1_hcm
+
+- Added the signed HCM SSL management menu, DNS-01 renewal and revocation.
+- Serialized domain updates with certificate operations and preserved custom TLS configurations.
+- Improved guided installation progress and the Admin sign-in handoff.
+
 ## v1.0.0_hcm
 
 - HCM Manager administration console and customer Mini App.

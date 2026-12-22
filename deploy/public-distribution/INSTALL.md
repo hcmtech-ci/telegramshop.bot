@@ -100,7 +100,7 @@ Linux amd64 or arm64, Python 3 and OpenSSL are installed.
 set -eu
 PUBLIC_REPO='OWNER/REPO'
 PIN='3ebc0c418e34b99bb895e7090b01fc019f3031d2761977a9457110f1e1d7415c'
-VERSION='v1.0.0_hcm'
+VERSION='v1.0.1_hcm'
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;

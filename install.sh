@@ -1,7 +1,7 @@
 #!/bin/sh
 # HCM Manager public signed-release bootstrap. No embedded application source.
 set -eu
-VERSION='v1.0.0_hcm'
+VERSION='v1.0.1_hcm'
 REPO='hcmtech-ci/hcm-manager'
 PIN='3ebc0c418e34b99bb895e7090b01fc019f3031d2761977a9457110f1e1d7415c'
 VERIFY_ONLY=no
