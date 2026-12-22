@@ -58,7 +58,10 @@ Confirm it independently before use. The wizard asks for both hostnames,
 public GitHub release repository, Owner username, numeric Telegram ID,
 password and bot token. Password and token entry are hidden. The Owner
 password must have at least 15 characters. Telegram polling is off unless
-explicitly enabled; ensure no other consumer or webhook uses the bot.
+explicitly enabled. Ensure no other consumer or webhook uses the bot. The wizard
+asks for Yes/No confirmation and reports progress from 0% through verified
+completion at 100%. It prints the Admin login URL and Owner username. Use the
+password you entered privately during setup.
 
 After confirmation, the wizard creates dedicated accounts and directories,
 initializes both databases, creates independent encryption and backup keys,
@@ -97,7 +100,7 @@ Linux amd64 or arm64, Python 3 and OpenSSL are installed.
 set -eu
 PUBLIC_REPO='OWNER/REPO'
 PIN='3ebc0c418e34b99bb895e7090b01fc019f3031d2761977a9457110f1e1d7415c'
-VERSION='v1.0.0_hcm'
+VERSION='v1.0.1_hcm'
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;

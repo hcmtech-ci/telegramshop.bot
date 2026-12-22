@@ -1,4 +1,5 @@
 # Include in Nginx's http context, typically through sites-enabled.
+# Use port 8080 for the legacy/Compose deployment or 8099 for the signed native installer.
 limit_req_zone $binary_remote_addr zone=telegramshop_login:10m rate=10r/m;
 
 server {

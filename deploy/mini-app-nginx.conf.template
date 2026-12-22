@@ -1,4 +1,5 @@
-# Rendered by install.sh for the separate customer Mini App hostname.
+# External proxy template for the separate Mini App hostname.
+# Use port 8080 for the legacy/Compose deployment or 8099 for the signed native installer.
 server {
     listen 443 ssl;
     listen [::]:443 ssl;

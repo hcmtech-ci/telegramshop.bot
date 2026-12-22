@@ -60,6 +60,7 @@ def main():
                            ("hcm-update.path", "hcm-update.path"),
                            ("hcm-enhancement-guide.md", "HCM-ENHANCEMENTS.md")):
         shutil.copyfile(a.source / "deploy" / source, d / target)
+    shutil.copyfile(a.source / "deploy/hcm-ssl.py", d / "hcm-ssl.py")
     shutil.copyfile(a.source / "deploy/hcm-go.service", d / "hcm-go.service")
     shutil.copyfile(a.source / "deploy/hcm-go-launch.sh", d / "hcm-go-launch")
     shutil.copyfile(a.app, d / "hcm")

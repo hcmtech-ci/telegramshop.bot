@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 FILES = {"hcm", "hcm-release", "hcm-go-launch", "hcm-go.service", "hcm.sig",
          "release-key.txt", "release-public.pem", "install.sh", "update.sh", "rollback.sh",
-         "manage.py", "setup.py", "hcm-cli.sh", "hcm-manager.py", "hcm-docker.sh", "CLI.md", "INSTALL.md", "ROLLBACK.md", "README.md", "CHANGELOG.md", "UPDATE.md", "RELEASE-NOTES.md", "SHA256SUMS", "hcm-update-worker.py", "hcm-update.service", "hcm-update.path", "HCM-ENHANCEMENTS.md"}
+         "manage.py", "setup.py", "hcm-cli.sh", "hcm-manager.py", "hcm-ssl.py", "hcm-docker.sh", "CLI.md", "INSTALL.md", "ROLLBACK.md", "README.md", "CHANGELOG.md", "UPDATE.md", "RELEASE-NOTES.md", "SHA256SUMS", "hcm-update-worker.py", "hcm-update.service", "hcm-update.path", "HCM-ENHANCEMENTS.md"}
 
 
 def main():

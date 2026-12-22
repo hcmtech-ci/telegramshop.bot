@@ -1,0 +1,33 @@
+name: HCM acceptance checks
+on:
+  pull_request:
+  push:
+    branches:
+      - repair/hcm-acceptance
+      - fix/hcm-ssl-recovery
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.8'
+          cache-dependency-path: migration/go-prototype/go.sum
+      - name: Go tests and vet
+        working-directory: migration/go-prototype
+        run: |
+          go test -count=1 ./...
+          go vet ./...
+      - name: Installer and SSL tests
+        run: |
+          sh -n install.sh
+          python3 -B -m unittest discover -s deploy/tests
+      - name: Frontend logic tests
+        working-directory: migration/go-prototype
+        run: node --test ./*.test.mjs

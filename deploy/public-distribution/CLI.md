@@ -83,3 +83,16 @@ It does not remove volumes. Use the authorized Web console for protected
 application actions. Container updates and rollback require a verified pinned
 image digest, coordinated backups and an operator-controlled maintenance
 window. See the deployment guide. No native update worker runs in containers.
+
+## SSL certificates
+
+Use `hcm ssl` with the dedicated Caddy service. The menu provides automatic
+Caddy issuance and renewal, Cloudflare DNS-01 issuance and scheduled renewal,
+manual certificate and key paths, forced DNS-01 renewal, and certificate
+status. The menu stays open between actions. Choose Back to return to the
+management menu. Replace and verify an active certificate before revoking the old
+HCM Certbot lineage. For certificates managed externally, use the proxy or
+certificate provider to renew or revoke them.
+
+Use the standalone installer with `--ssl` on installations whose retained
+signed package does not contain the helper.

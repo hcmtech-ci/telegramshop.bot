@@ -67,6 +67,7 @@ def main():
     setup.LIB=sandbox/"usr/local/libexec";setup.RELEASE=sandbox/"opt/hcm-go"
     setup.CLI=sandbox/"usr/local/bin/hcm"
     setup.fresh_paths=lambda managed: None
+    setup.telegram_preflight=lambda token, polling: None
     nobody=pwd.getpwnam("nobody")
     def owner_dir(path,user,mode):
         path.mkdir(mode=mode,parents=True);os.chown(path,nobody.pw_uid,nobody.pw_gid);path.chmod(mode)
